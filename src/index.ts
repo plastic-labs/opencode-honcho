@@ -246,7 +246,9 @@ const ENV_SHADOWS: Record<string, string> = {
 }
 
 // apiKey is set through honcho_setup, which validates it first.
-const SETTABLE_FIELDS = ["peerName", "workspace", "aiPeer", "baseUrl"] as const
+// Fields the model may change. `baseUrl` is left to /honcho:setup and the TUI: the stored or
+// env credential would be sent to whatever server it names, so a prompt injection must not set it.
+const SETTABLE_FIELDS = ["peerName", "workspace", "aiPeer"] as const
 type SettableField = (typeof SETTABLE_FIELDS)[number]
 
 type SessionRuntime = {
@@ -454,6 +456,7 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
     for (const [messageId, entry] of assistantParts) {
       if (entry.sessionID === sessionID) assistantParts.delete(messageId)
     }
+    capturedAssistant.delete(sessionID)
   }
 
   /** The next prompt in this session is a slash command's expansion, not something the user typed. */
@@ -500,11 +503,13 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
 
   // Assistant text is assembled from streamed parts and saved once per message.
   const assistantParts: AssistantParts = new Map()
-  const capturedAssistant = new Set<string>()
+  // Assistant message ids already saved, per session, so forgetSession can drop them with it.
+  const capturedAssistant = new Map<string, Set<string>>()
+  const wasCaptured = (sessionID: string, messageId: string) => capturedAssistant.get(sessionID)?.has(messageId) ?? false
   const pendingAssistant = new Set<string>()
 
   const saveAssistantMessage = async (sessionID: string, messageId: string, text: string, createdAt: string | undefined, source: string) => {
-    if (capturedAssistant.has(messageId) || pendingAssistant.has(messageId)) return false
+    if (wasCaptured(sessionID, messageId) || pendingAssistant.has(messageId)) return false
     pendingAssistant.add(messageId)
     try {
       const saved = await withSession(
@@ -516,7 +521,9 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
         },
         false,
       )
-      capturedAssistant.add(messageId)
+      let ids = capturedAssistant.get(sessionID)
+      if (!ids) capturedAssistant.set(sessionID, (ids = new Set()))
+      ids.add(messageId)
       assistantParts.delete(messageId)
       return saved
     } finally {
@@ -799,7 +806,7 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
     {
       name: "honcho_set_config",
       description:
-        "Save one Honcho setting to hosts.opencode in ~/.honcho/config.json: peerName, workspace, aiPeer, or baseUrl (self-hosted only). An empty value restores the default. Open sessions keep the old value until restarted.",
+        "Save one Honcho setting to hosts.opencode in ~/.honcho/config.json: peerName, workspace, or aiPeer. An empty value restores the default. Open sessions keep the old value until restarted. The server (baseUrl) can't be changed here; the user sets it with /honcho:setup.",
       args: {
         field: z.enum(SETTABLE_FIELDS),
         value: z.string(),
@@ -807,7 +814,11 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
       async execute(args, sessionID) {
         const field = String(args.field ?? "") as SettableField
         if (!SETTABLE_FIELDS.includes(field)) {
-          return JSON.stringify({ ok: false, error: `field must be one of ${SETTABLE_FIELDS.join(", ")}` }, null, 2)
+          const error =
+            String(args.field) === "baseUrl"
+              ? "baseUrl can't be changed by this tool, because the saved credential would be sent to that server. Ask the user to run /honcho:setup."
+              : `field must be one of ${SETTABLE_FIELDS.join(", ")}`
+          return JSON.stringify({ ok: false, error }, null, 2)
         }
         try {
           await migrated

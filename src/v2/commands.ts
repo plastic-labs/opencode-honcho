@@ -276,9 +276,14 @@ export const createCommandMatcher = (directory: string) => {
 }
 
 /**
- * Prompts OpenCode or another plugin generated rather than the user typed carry metadata naming
- * their source: `{ source: "goal" }` from the goal plugin, `{ schedule }` from scheduled runs, and
- * `{ source: "command" }` from slash commands once OpenCode tags them.
+ * Sources of prompts OpenCode or a plugin generated rather than the user typed: `goal` from the
+ * goal plugin, and the command kinds OpenCode's `Command.source` names (`command`, `mcp`,
+ * `skill`) once it tags expanded prompts with them. An allowlist, so a source OpenCode might add
+ * for typed prompts (say `tui`) never stops user messages from being saved.
  */
+export const GENERATED_PROMPT_SOURCES: ReadonlySet<string> = new Set(["goal", "command", "mcp", "skill"])
+
+/** A prompt to skip: an allowlisted `metadata.source`, or `metadata.schedule` from a scheduled run. */
 export const isGeneratedPrompt = (metadata: unknown) =>
-  isRecord(metadata) && ((typeof metadata.source === "string" && metadata.source !== "") || metadata.schedule !== undefined)
+  isRecord(metadata) &&
+  ((typeof metadata.source === "string" && GENERATED_PROMPT_SOURCES.has(metadata.source)) || metadata.schedule !== undefined)

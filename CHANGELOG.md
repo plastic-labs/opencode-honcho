@@ -8,6 +8,7 @@ Breaking: settings move into `hosts.opencode`, and per-turn recall and the `HONC
 - One Honcho session per OpenCode session, joined to the repository and host scopes when created. Every user and assistant message is saved (long ones split into parts); slash commands (including their expansions on 2.x), goal and scheduled prompts, subagent prompts and tool summaries are not.
 - Memory is injected once per session (directives and your peer card); `honcho_chat` takes `scope`, `workspace` and `reasoning_level`. Per-turn recall, automatic conclusions and the `HONCHO_*` shell variables are removed.
 
+- `honcho_set_config` no longer accepts `baseUrl`: the model could otherwise point the saved or env credential at another server. Change the server with `/honcho:setup` or `/honcho:config`.
 - `HONCHO_WORKSPACE_ID` still sets the workspace, with 0.2.1's precedence: `HONCHO_WORKSPACE` wins, then `HONCHO_WORKSPACE_ID`, then `hosts.opencode.workspace`. It is never written to the file, so a value set for one project stays in that project. While it is in effect, a warning in the log and a line in `/honcho:status` name its new name, `HONCHO_WORKSPACE`. `HONCHO_URL`, the Honcho SDK's own name, still works alongside `HONCHO_BASE_URL`.
 
 ### Fixed
@@ -20,6 +21,8 @@ Breaking: settings move into `hosts.opencode`, and per-turn recall and the `HONC
 - OpenCode 2.x: matching a prompt against custom command templates no longer backtracks; a template with adjacent placeholders (`$1$2$3`) can't stall a long prompt. JSONC trailing commas are removed only outside strings, so a template containing `,}` is matched as written.
 - Closing the sign-in dialog while the last token request is in flight no longer saves the grant.
 - The `OPENCODE_HONCHO_TRACE_EVENTS` log records a prompt's length, not its text.
+- A prompt is skipped as generated only when its `metadata.source` is one OpenCode or a plugin uses for generated prompts (`goal`, `command`, `mcp`, `skill`) or it carries `metadata.schedule`. Any other source used to drop the prompt, so a tagged typed prompt would have stopped being saved.
+- A finished session's saved assistant-message ids are dropped with the session instead of being kept for the life of the process.
 
 ## 0.2.1
 
