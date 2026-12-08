@@ -14,6 +14,7 @@ import {
   pickCredential,
   readConfigFile,
   resolveConfig,
+  saveHost,
   type Credential,
   type HostConfig,
   type LegacyReader,
@@ -94,19 +95,90 @@ export const toHonchoId = (value: string, fallback: string) =>
 /** The Honcho session for an OpenCode session: its own id, sanitized. */
 export const honchoSessionId = (openCodeSessionId: string) => toHonchoId(openCodeSessionId, "session")
 
-// HONCHO_URL and HONCHO_WORKSPACE_ID predate HONCHO_BASE_URL and HONCHO_WORKSPACE in this plugin;
-// keep honoring them. HONCHO_WORKSPACE_ID is read for one more release (see deprecatedEnvNotice).
+// HONCHO_URL is the Honcho SDK's own name for the server, so it stays a synonym of HONCHO_BASE_URL.
 const configEnv = () => ({
   ...process.env,
   HONCHO_BASE_URL: process.env.HONCHO_BASE_URL || process.env.HONCHO_URL,
-  HONCHO_WORKSPACE: process.env.HONCHO_WORKSPACE || process.env.HONCHO_WORKSPACE_ID,
 })
 
-/** A one-line notice when a deprecated env var is in use, else null. */
-export const deprecatedEnvNotice = () =>
-  process.env.HONCHO_WORKSPACE_ID && !process.env.HONCHO_WORKSPACE
-    ? "HONCHO_WORKSPACE_ID is deprecated and will stop working in the next release; set HONCHO_WORKSPACE instead."
-    : null
+type Env = Record<string, string | undefined>
+
+/**
+ * Env names 0.2.1 read and this version doesn't: [old name, new name, hosts.opencode field].
+ * `migrateConfig` copies an old name's value into the file once; after that only the file and
+ * the new name are read.
+ */
+export const OLD_ENV = [["HONCHO_WORKSPACE_ID", "HONCHO_WORKSPACE", "workspace"]] as const
+
+/** Prefix `migrateConfig` uses for an env var it copied, e.g. `env:HONCHO_WORKSPACE_ID`. */
+export const ENV_CHANGE = "env:"
+
+const envValue = (env: Env, name: string) => env[name]?.trim() || ""
+
+const hostBlockOf = (file: Record<string, unknown>): Record<string, unknown> => {
+  const hosts = file.hosts
+  const block = hosts && typeof hosts === "object" ? (hosts as Record<string, unknown>)[HOST] : undefined
+  return block && typeof block === "object" && !Array.isArray(block) ? (block as Record<string, unknown>) : {}
+}
+
+/**
+ * Copy each old env var into `hosts.opencode` once. On the start that migrates the block, the old
+ * var wins over the file, as it did in 0.2.1; later, it only fills a field the block lacks. Skipped
+ * while the new name is set. Returns the old names it copied.
+ */
+const transferOldEnv = async (configPath: string, env: Env, upgrading: boolean): Promise<string[]> => {
+  const copied: string[] = []
+  for (const [oldName, newName, field] of OLD_ENV) {
+    const value = envValue(env, oldName)
+    if (!value || envValue(env, newName)) continue
+    const current = hostBlockOf(readConfig(configPath))[field]
+    if (current === value || (!upgrading && typeof current === "string" && current.trim())) continue
+    await saveHost(configPath, HOST, { [field]: value }, LEGACY)
+    copied.push(`${ENV_CHANGE}${oldName}`)
+  }
+  return copied
+}
+
+/** The nearest `.envrc` from `dir` up, else null: an old var there may be set for one project only. */
+export const findEnvrc = (dir: string): string | null => {
+  let current = path.resolve(dir)
+  for (;;) {
+    const candidate = path.join(current, ".envrc")
+    if (existsSync(candidate)) return candidate
+    const parent = path.dirname(current)
+    if (parent === current) return null
+    current = parent
+  }
+}
+
+/** The notice for the old env vars `migrateConfig` just copied (its `env:` entries), else null. */
+export const envTransferNotice = (changed: string[], configPath: string, cwd: string, env: Env = process.env) => {
+  const lines = OLD_ENV.filter(([oldName]) => changed.includes(`${ENV_CHANGE}${oldName}`)).map(
+    ([oldName, , field]) => `${oldName}=${envValue(env, oldName)} → hosts.${HOST}.${field}`,
+  )
+  if (!lines.length) return null
+  const envrc = findEnvrc(cwd)
+  return [
+    `Moved old Honcho env vars into ${configPath}: ${lines.join(", ")}.`,
+    "They are no longer read; you can delete them.",
+    envrc ? `${envrc} may set them for this project only; if so, rename them there to their new names.` : "",
+  ]
+    .filter(Boolean)
+    .join(" ")
+}
+
+/** One line per old env var that is set but no longer matches the file, else empty. */
+export const staleEnvNotices = (configPath: string, env: Env = process.env) => {
+  const block = hostBlockOf(readConfig(configPath))
+  return OLD_ENV.flatMap(([oldName, newName, field]) => {
+    const value = envValue(env, oldName)
+    const current = typeof block[field] === "string" ? (block[field] as string).trim() : ""
+    if (!value || envValue(env, newName) || value === current) return []
+    return [
+      `${oldName}=${value} is no longer read (hosts.${HOST}.${field} is "${current}"). To use it here, rename it to ${newName} in this shell or .envrc.`,
+    ]
+  })
+}
 
 export type Settings = {
   configPath: string
@@ -172,12 +244,15 @@ export const hostFieldPatch = (field: HostField, raw: string): Partial<HostConfi
 
 /**
  * Write what opencode-honcho 0.2.1 was using into `hosts.opencode`, once, and drop the keys
- * this version no longer reads. Leaves the top level and other hosts' blocks alone. Returns
- * the settings it moved or removed; empty when the block is already current.
+ * this version no longer reads; then copy old env vars (`OLD_ENV`) into the block. Leaves the
+ * top level and other hosts' blocks alone. Returns the settings it moved or removed, plus
+ * `env:<OLD_NAME>` for each env var it copied; empty when everything is already current.
  */
-export const migrateConfig = async (configPath: string) => {
+export const migrateConfig = async (configPath: string, env: Env = process.env): Promise<string[]> => {
   try {
-    return await migrateHost(configPath, HOST, DEAD_HOST_KEYS, LEGACY)
+    const upgrading = hostBlockOf(readConfig(configPath)).schemaVersion === undefined
+    const changed = await migrateHost(configPath, HOST, DEAD_HOST_KEYS, LEGACY)
+    return [...changed, ...(await transferOldEnv(configPath, env, upgrading))]
   } catch {
     // Never block a session on this; the next start tries again.
     return []

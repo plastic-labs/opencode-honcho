@@ -81,7 +81,7 @@ The plugin keeps its settings in one block, `hosts.opencode`, in `~/.honcho/conf
 | --- | --- | --- |
 | `apiKey` / `oauth` | none | `HONCHO_API_KEY` overrides both. With both set, a live sign-in wins. Sign-in is Honcho Cloud only |
 | `peerName` | `$USER` | `HONCHO_PEER_NAME` overrides it |
-| `workspace` | `opencode` | `HONCHO_WORKSPACE` overrides it |
+| `workspace` | `opencode` | `HONCHO_WORKSPACE` overrides it. An older `HONCHO_WORKSPACE_ID` is copied here once on upgrade, then no longer read |
 | `aiPeer` | `opencode` | `HONCHO_AI_PEER` overrides it |
 | `baseUrl` | Honcho Cloud | `HONCHO_BASE_URL` (or `HONCHO_URL`) overrides it. A self-hosted Honcho without auth needs no key |
 

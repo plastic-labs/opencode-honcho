@@ -8,7 +8,7 @@ Breaking: settings move into `hosts.opencode`, and per-turn recall and the `HONC
 - One Honcho session per OpenCode session, joined to the repository and host scopes when created. Every user and assistant message is saved (long ones split into parts); slash commands (including their expansions on 2.x), goal and scheduled prompts, subagent prompts and tool summaries are not.
 - Memory is injected once per session (directives and your peer card); `honcho_chat` takes `scope`, `workspace` and `reasoning_level`. Per-turn recall, automatic conclusions and the `HONCHO_*` shell variables are removed.
 
-- `HONCHO_WORKSPACE_ID` still sets the workspace for this release, with a deprecation warning at startup; use `HONCHO_WORKSPACE`.
+- `HONCHO_WORKSPACE_ID` is no longer read. On the first start after upgrading, its value is copied into `hosts.opencode.workspace` (over the file's value, which 0.2.1 also let it override) and a notice lists what moved; you can delete the variable. Later, an old var that differs from the file gets a one-line notice to rename it to `HONCHO_WORKSPACE`. `HONCHO_URL`, the Honcho SDK's own name, still works alongside `HONCHO_BASE_URL`.
 
 ### Fixed
 

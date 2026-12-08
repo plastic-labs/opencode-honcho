@@ -20,7 +20,9 @@ import {
   migrateConfig,
   readConfig,
   resolveConfigPath,
-  deprecatedEnvNotice,
+  ENV_CHANGE,
+  envTransferNotice,
+  staleEnvNotices,
   sessionScopes,
   LEGACY,
   timestampToIso,
@@ -273,7 +275,10 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
 
   // Once per plugin instance: move an older config's settings into hosts.opencode.
   const migrated = migrateConfig(configPath).then(async (changed) => {
-    if (changed.length) await log("info", `Moved Honcho settings into hosts.${HOST} in ${configPath}.`, { changed })
+    const settingsMoved = changed.filter((c) => !c.startsWith(ENV_CHANGE))
+    if (settingsMoved.length) await log("info", `Moved Honcho settings into hosts.${HOST} in ${configPath}.`, { changed: settingsMoved })
+    const envMoved = envTransferNotice(changed, configPath, host.directory)
+    if (envMoved) await log("warn", envMoved)
   })
 
   let reportedConfig = false
@@ -284,8 +289,7 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
     if (!reportedConfig) {
       reportedConfig = true
       for (const warning of current.warnings) await log("warn", `${warning} Run \`honcho doctor\` to fix it.`)
-      const deprecated = deprecatedEnvNotice()
-      if (deprecated) await log("warn", deprecated)
+      for (const stale of staleEnvNotices(configPath)) await log("warn", stale)
       if (!current.configured) await log("warn", "Honcho is not configured for OpenCode; run /honcho:setup.", { configPath })
     }
     if (current.auth?.reauthRequired && !reportedReauth) {
@@ -950,6 +954,8 @@ export const __testing = {
   ensureHonchoSkillInstalled,
   renderSessionStart,
   loadSettings,
-  deprecatedEnvNotice,
+  ENV_CHANGE,
+  envTransferNotice,
+  staleEnvNotices,
 }
 export default HonchoRuntimePlugin
