@@ -945,6 +945,7 @@ export const createHonchoRuntimePlugin =
 
 export const HonchoRuntimePlugin = createHonchoRuntimePlugin()
 export const __testing = {
+  chunkContent,
   createCommandMatcher,
   isGeneratedPrompt,
   migrateConfig,

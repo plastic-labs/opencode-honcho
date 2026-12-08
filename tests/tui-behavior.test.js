@@ -124,25 +124,55 @@ const envTransferFixture = async (contents) => {
 }
 const readJson = async (file) => JSON.parse(await (await import("node:fs/promises")).readFile(file, "utf-8"))
 
-test("upgrading copies HONCHO_WORKSPACE_ID into hosts.opencode once, over the file's value as 0.2.1 did", async () => {
-  // 0.2.1: HONCHO_WORKSPACE || HONCHO_WORKSPACE_ID || the file, so the env var is the workspace it used.
-  const before = { peerName: "Sam", other: { keep: true }, hosts: { opencode: { workspace: "from-file" }, claude_code: { peerName: "sam" } } }
-  const { core, dir, configPath } = await envTransferFixture(before)
+// [name, file before (undefined = none), env, workspace after, copied?]
+const ENV_TRANSFER_CASES = [
+  // 0.2.1 let HONCHO_WORKSPACE_ID win over the file, so the upgrade start overwrites.
+  ["upgrade start overwrites the file's value", { hosts: { opencode: { workspace: "from-file" } } }, { HONCHO_WORKSPACE_ID: "legacy-ws" }, "legacy-ws", true],
+  ["later start keeps an existing value", { hosts: { opencode: { apiKey: "k", workspace: "from-file", schemaVersion: 2 } } }, { HONCHO_WORKSPACE_ID: "project-ws" }, "from-file", false],
+  ["later start fills an empty field", { hosts: { opencode: { apiKey: "k", schemaVersion: 2 } } }, { HONCHO_WORKSPACE_ID: "project-ws" }, "project-ws", true],
+  ["skipped while HONCHO_WORKSPACE is set", { hosts: { opencode: { workspace: "from-file" } } }, { HONCHO_WORKSPACE_ID: "legacy-ws", HONCHO_WORKSPACE: "new-ws" }, "from-file", false],
+  ["creates the file when there is none", undefined, { HONCHO_WORKSPACE_ID: "legacy-ws" }, "legacy-ws", true],
+]
+
+test("HONCHO_WORKSPACE_ID is copied into hosts.opencode once, by the rules", async () => {
+  for (const [name, before, env, workspace, copied] of ENV_TRANSFER_CASES) {
+    const { core, configPath } = await envTransferFixture(before && { ...before, peerName: "Sam", hosts: { ...before.hosts, claude_code: { peerName: "sam" } } })
+    const changed = await core.migrateConfig(configPath, env)
+    assert.equal(changed.includes(`${core.ENV_CHANGE}HONCHO_WORKSPACE_ID`), copied, name)
+    const after = await readJson(configPath)
+    assert.equal(after.hosts.opencode.workspace, workspace, name)
+    if (before) {
+      assert.equal(after.peerName, "Sam", name) // top level untouched
+      assert.deepEqual(after.hosts.claude_code, { peerName: "sam" }, name) // other hosts untouched
+    } else {
+      assert.deepEqual(Object.keys(after), ["hosts"], name)
+    }
+    assert.deepEqual(await core.migrateConfig(configPath, env), [], `${name}: second run`)
+  }
+})
+
+test("transfer notices: one listing the move, a .envrc note, and a rename hint on a later mismatch", async () => {
+  const { core, dir, configPath } = await envTransferFixture(undefined)
+  const { mkdir, writeFile } = await import("node:fs/promises")
+  const path = await import("node:path")
+  const project = path.join(dir, "repo", "src")
+  await mkdir(project, { recursive: true })
+  await writeFile(path.join(dir, "repo", ".envrc"), "export HONCHO_WORKSPACE_ID=legacy-ws\n")
   const env = { HONCHO_WORKSPACE_ID: "legacy-ws" }
 
   const changed = await core.migrateConfig(configPath, env)
-  assert.ok(changed.includes(`${core.ENV_CHANGE}HONCHO_WORKSPACE_ID`))
-  const after = await readJson(configPath)
-  assert.equal(after.hosts.opencode.workspace, "legacy-ws")
-  assert.deepEqual(after.hosts.claude_code, before.hosts.claude_code) // other hosts untouched
-  assert.equal(after.peerName, "Sam") // top level untouched
-  assert.deepEqual(after.other, before.other)
-  assert.match(core.envTransferNotice(changed, configPath, dir, env), /HONCHO_WORKSPACE_ID=legacy-ws → hosts\.opencode\.workspace/)
-  assert.match(core.envTransferNotice(changed, configPath, dir, env), /no longer read; you can delete them/)
+  const notice = core.envTransferNotice(changed, configPath, project, env)
+  assert.match(notice, /HONCHO_WORKSPACE_ID=legacy-ws → hosts\.opencode\.workspace/)
+  assert.match(notice, /no longer read; you can delete them/)
+  assert.match(notice, /repo\/\.envrc may set them for this project only/)
+  assert.equal(core.envTransferNotice(changed.filter((c) => !c.startsWith(core.ENV_CHANGE)), configPath, project, env), null)
+  assert.deepEqual(core.staleEnvNotices(configPath, env), []) // matches the file: nothing to say
 
-  // Once: the next start changes nothing, and with the value now in the file there is nothing to say.
-  assert.deepEqual(await core.migrateConfig(configPath, env), [])
-  assert.deepEqual(core.staleEnvNotices(configPath, env), [])
+  const [hint, ...rest] = core.staleEnvNotices(configPath, { HONCHO_WORKSPACE_ID: "project-ws" })
+  assert.equal(rest.length, 0)
+  assert.match(hint, /HONCHO_WORKSPACE_ID=project-ws is no longer read \(hosts\.opencode\.workspace is "legacy-ws"\)/)
+  assert.match(hint, /rename it to HONCHO_WORKSPACE/)
+  assert.deepEqual(core.staleEnvNotices(configPath, { HONCHO_WORKSPACE_ID: "project-ws", HONCHO_WORKSPACE: "x" }), [])
 })
 
 test("the old workspace var is no longer read after the transfer", async () => {
@@ -160,49 +190,6 @@ test("the old workspace var is no longer read after the transfer", async () => {
       else process.env[k] = v
     }
   }
-})
-
-test("after the upgrade start, an old var fills only an empty field, and a different value gets a rename notice", async () => {
-  const migrated = { hosts: { opencode: { apiKey: "k", workspace: "from-file", schemaVersion: 2 } } }
-  const { core, configPath } = await envTransferFixture(migrated)
-  const env = { HONCHO_WORKSPACE_ID: "project-ws" }
-  assert.deepEqual(await core.migrateConfig(configPath, env), []) // not overwritten
-  assert.equal((await readJson(configPath)).hosts.opencode.workspace, "from-file")
-  const [notice, ...rest] = core.staleEnvNotices(configPath, env)
-  assert.equal(rest.length, 0)
-  assert.match(notice, /HONCHO_WORKSPACE_ID=project-ws is no longer read \(hosts\.opencode\.workspace is "from-file"\)/)
-  assert.match(notice, /rename it to HONCHO_WORKSPACE/)
-
-  const empty = await envTransferFixture({ hosts: { opencode: { apiKey: "k", schemaVersion: 2 } } })
-  assert.deepEqual(await empty.core.migrateConfig(empty.configPath, env), [`${core.ENV_CHANGE}HONCHO_WORKSPACE_ID`])
-  assert.equal((await readJson(empty.configPath)).hosts.opencode.workspace, "project-ws")
-})
-
-test("the transfer is skipped while HONCHO_WORKSPACE is set", async () => {
-  const { core, configPath } = await envTransferFixture({ hosts: { opencode: { apiKey: "k", workspace: "from-file" } } })
-  const env = { HONCHO_WORKSPACE_ID: "legacy-ws", HONCHO_WORKSPACE: "new-ws" }
-  const changed = await core.migrateConfig(configPath, env)
-  assert.ok(!changed.some((c) => c.startsWith(core.ENV_CHANGE)))
-  assert.equal((await readJson(configPath)).hosts.opencode.workspace, "from-file")
-  assert.deepEqual(core.staleEnvNotices(configPath, env), [])
-})
-
-test("the transfer creates the config file when there is none, and notes a .envrc", async () => {
-  const { core, dir, configPath } = await envTransferFixture(undefined)
-  const { mkdir, writeFile } = await import("node:fs/promises")
-  const path = await import("node:path")
-  const project = path.join(dir, "repo", "src")
-  await mkdir(project, { recursive: true })
-  await writeFile(path.join(dir, "repo", ".envrc"), "export HONCHO_WORKSPACE_ID=legacy-ws\n")
-  const env = { HONCHO_WORKSPACE_ID: "legacy-ws" }
-
-  const changed = await core.migrateConfig(configPath, env)
-  assert.ok(changed.includes(`${core.ENV_CHANGE}HONCHO_WORKSPACE_ID`))
-  const after = await readJson(configPath)
-  assert.deepEqual(Object.keys(after), ["hosts"])
-  assert.equal(after.hosts.opencode.workspace, "legacy-ws")
-  assert.match(core.envTransferNotice(changed, configPath, project, env), /repo\/\.envrc may set them for this project only/)
-  assert.equal(core.envTransferNotice(changed.filter((c) => !c.startsWith(core.ENV_CHANGE)), configPath, project, env), null)
 })
 
 test("a hosts.opencode block written as the README shows, with no schemaVersion, is taken as written", async () => {

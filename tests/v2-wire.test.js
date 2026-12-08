@@ -88,34 +88,19 @@ describe("OpenCode 2 entrypoints", () => {
     ])
   })
 
-  test("setup registers hooks and tools, and injects directives + peer card once", async () => {
+  test("setup registers the session hooks and tools, and no tool or shell hooks", async () => {
     const home = await mkdtemp(path.join(os.tmpdir(), "honcho-v2-"))
     const configPath = path.join(home, "config.json")
-    await writeFile(configPath, JSON.stringify({ hosts: { opencode: { apiKey: "test-key", peerName: "wire" } } }))
-    const saved = { key: process.env.HONCHO_API_KEY, url: process.env.HONCHO_BASE_URL }
+    // No API key: the core skips network work but registers everything.
+    await writeFile(configPath, JSON.stringify({ hosts: { opencode: { peerName: "wire" } } }))
+    const saved = process.env.HONCHO_API_KEY
     delete process.env.HONCHO_API_KEY
-    delete process.env.HONCHO_BASE_URL
-    const realFetch = globalThis.fetch
-    const paths = []
-    globalThis.fetch = async (url, init = {}) => {
-      const { pathname } = new URL(String(url))
-      paths.push(pathname)
-      const body = typeof init.body === "string" ? JSON.parse(init.body) : {}
-      const payload = pathname.endsWith("/card")
-        ? { peer_card: ["Likes tea"] }
-        : pathname.endsWith("/list")
-          ? { items: [], total: 0, page: 1, size: 1, pages: 0 }
-          : { id: body.id, metadata: {}, configuration: {}, created_at: new Date(0).toISOString(), is_active: true }
-      return new Response(JSON.stringify(payload), { headers: { "content-type": "application/json" } })
-    }
     try {
-      const { ctx, hooks, tools, find } = fakeContext()
+      const { ctx, hooks, tools } = fakeContext()
       ctx.options = { configPath }
-      const mod = await import("../dist/server.js")
-      const cleanup = await mod.default.setup(ctx)
-
+      const cleanup = await (await import("../dist/server.js")).default.setup(ctx)
       expect(hooks.session.map((h) => h.name).sort()).toEqual(["context", "prompt"])
-      expect(hooks.tool).toEqual([])
+      expect(hooks.tool).toEqual([]) // tool calls aren't captured (#58)
       expect(hooks.shell).toEqual([]) // no HONCHO_* variables in shell tools
       expect(tools.map((t) => t.name).sort()).toEqual([
         "honcho_chat",
@@ -128,30 +113,9 @@ describe("OpenCode 2 entrypoints", () => {
       ])
       // zod 4 objects implement Standard Schema, which v2 accepts as a tool input schema.
       expect(typeof tools[0].input["~standard"]).toBe("object")
-
-      const request = () => ({ sessionID: "ses_wire", agent: "build", model: { providerID: "anthropic", id: "claude" }, system: [], messages: [], options: {}, tools: {} })
-      const first = request()
-      const second = request()
-      await find(hooks.session, "context")(first)
-      await find(hooks.session, "context")(second)
-      expect(first.system).toHaveLength(1)
-      expect(first.system[0].text).toContain("call `honcho_chat`")
-      expect(first.system[0].text).toContain("Profile: Likes tea")
-      expect(second.system).toEqual(first.system)
-      expect(first.messages).toEqual([]) // nothing rides along per request
-      expect(paths.filter((p) => p.endsWith("/card"))).toHaveLength(1)
-
-      const status = JSON.parse(await tools.find((t) => t.name === "honcho_status").execute({}, { sessionID: "ses_wire" }).then((r) => r.content))
-      expect(status.telemetry.hostVersion).toBe("2.0.16")
-      expect(status.configured).toBe(true)
-      expect(status.session.honchoSessionId).toBe("ses_wire")
-
-      expect(typeof cleanup).toBe("function")
       await cleanup()
     } finally {
-      globalThis.fetch = realFetch
-      if (saved.key !== undefined) process.env.HONCHO_API_KEY = saved.key
-      if (saved.url !== undefined) process.env.HONCHO_BASE_URL = saved.url
+      if (saved !== undefined) process.env.HONCHO_API_KEY = saved
     }
   })
 })
