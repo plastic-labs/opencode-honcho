@@ -16,6 +16,7 @@ import { executeOpenCodeImport, planOpenCodeImport } from "../import.js"
 import {
   HOST,
   HOST_FIELDS,
+  SCOPES_DENIED_NOTICE,
   honchoSessionId,
   hostFieldPatch,
   isRecord,
@@ -59,7 +60,7 @@ export const statusMessage = (s: Settings, live: { openCodeSessionId?: string } 
     `Configured: ${s.configured ? "yes" : "no"}`,
     `Auth: ${describeAuth(s)}`,
     `Base URL: ${s.baseUrl}${isCloud(s.baseUrl) ? " (Honcho Cloud)" : " (self-hosted)"}`,
-    `Workspace: ${s.workspace}`,
+    `Workspace: ${s.workspace}${s.legacyEnv.some((n) => n.startsWith("HONCHO_WORKSPACE_ID=")) ? " (from HONCHO_WORKSPACE_ID; the new name is HONCHO_WORKSPACE)" : ""}`,
     `Peer name: ${s.peerName}`,
     `AI peer: ${s.aiPeer}`,
     ...(live.openCodeSessionId ? [`Honcho session: ${honchoSessionId(live.openCodeSessionId)}`] : []),
@@ -67,6 +68,7 @@ export const statusMessage = (s: Settings, live: { openCodeSessionId?: string } 
     "",
     s.configured ? "Honcho is ready for OpenCode." : "Run /honcho:setup or /honcho:login to finish configuration.",
     ...s.warnings.map((warning) => `\n${warning} Run \`honcho doctor\` to fix it.`),
+    ...s.legacyEnv.map((note) => `\n${note}`),
   ].join("\n")
 
 /** What is saved in hosts.opencode, with secrets masked. */
@@ -340,10 +342,17 @@ export const runImport = async (session: TuiSession) => {
       title: "Honcho import",
       message: [
         `Imported ${result.uploadedMessages} message(s) across ${result.uploadedSessions} session(s) into ${s.workspace}.`,
+        result.alreadyInHoncho > 0 ? `Skipped ${result.alreadyInHoncho} message(s) Honcho already had.` : "",
+        result.unverifiableSessions.length > 0
+          ? `Left ${result.unverifiableSessions.length} session(s) alone: Honcho has messages for them from an older version, so new ones can't be told apart from duplicates.`
+          : "",
+        result.scopesDenied ? SCOPES_DENIED_NOTICE : "",
         result.errors.length > 0
           ? `${result.errors.length} session(s) failed.`
           : "Honcho will reason over them; no restart needed.",
-      ].join("\n"),
+      ]
+        .filter(Boolean)
+        .join("\n"),
     })
   } catch (error) {
     await session.dialogs.alert({

@@ -8,10 +8,11 @@ Breaking: settings move into `hosts.opencode`, and per-turn recall and the `HONC
 - One Honcho session per OpenCode session, joined to the repository and host scopes when created. Every user and assistant message is saved (long ones split into parts); slash commands (including their expansions on 2.x), goal and scheduled prompts, subagent prompts and tool summaries are not.
 - Memory is injected once per session (directives and your peer card); `honcho_chat` takes `scope`, `workspace` and `reasoning_level`. Per-turn recall, automatic conclusions and the `HONCHO_*` shell variables are removed.
 
-- `HONCHO_WORKSPACE_ID` is no longer read. On the first start after upgrading, its value is copied into `hosts.opencode.workspace` (over the file's value, which 0.2.1 also let it override) and a notice lists what moved; you can delete the variable. Later, an old var that differs from the file gets a one-line notice to rename it to `HONCHO_WORKSPACE`. `HONCHO_URL`, the Honcho SDK's own name, still works alongside `HONCHO_BASE_URL`.
+- `HONCHO_WORKSPACE_ID` still sets the workspace, with 0.2.1's precedence: `HONCHO_WORKSPACE` wins, then `HONCHO_WORKSPACE_ID`, then `hosts.opencode.workspace`. It is never written to the file, so a value set for one project stays in that project. While it is in effect, a warning in the log and a line in `/honcho:status` name its new name, `HONCHO_WORKSPACE`. `HONCHO_URL`, the Honcho SDK's own name, still works alongside `HONCHO_BASE_URL`.
 
 ### Fixed
 
+- `/honcho:import` no longer saves a message twice. Import writes to the same Honcho session as live capture, so it now skips any message Honcho already holds, matched by OpenCode message id (live capture stores it too): a chat captured live, or imported and then continued, uploads only what's new. A session with messages saved by an older version (no id) is left alone unless `force` is set.
 - A `hosts.opencode` block written by hand as the README shows (with `peerName` or `baseUrl`, no `schemaVersion`) is taken as written. It used to be re-read the way 0.2.1 read the file, which turned `peerName` into `user-user` and dropped `baseUrl`, sending a self-hosted user's key to Honcho Cloud.
 - Long messages split into parts keep the whitespace at each split, so the parts rejoin to the original text exactly. Imported transcripts are split the same way.
 - Imported sessions join the repository and host scopes, as live sessions do, when Honcho doesn't have them yet.

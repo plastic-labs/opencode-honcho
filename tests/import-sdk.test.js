@@ -45,8 +45,8 @@ test("import walks every project with scope=project and reads whole transcripts 
   expect(calls[2]).toEqual({ sessionID: "a" })
   expect(plan.sessions[0].honchoSessionKey).toBe("a") // the OpenCode session id
   expect(plan.sessions[0].messages).toEqual([
-    { role: "user", content: "hello", createdAt: new Date(now).toISOString() },
-    { role: "assistant", content: "hi back", createdAt: new Date(now + 1).toISOString() },
+    { id: "m1", role: "user", content: "hello", createdAt: new Date(now).toISOString() },
+    { id: "m2", role: "assistant", content: "hi back", createdAt: new Date(now + 1).toISOString() },
   ])
 })
 
@@ -93,8 +93,8 @@ test("v2 source pages sessions newest-first until the window, then reads transcr
   expect(calls[2]).toEqual({ sessionID: "s0", order: "asc", limit: 200 })
   expect(plan.sessions).toHaveLength(200)
   expect(plan.sessions[0].messages).toEqual([
-    { role: "user", content: "hello", createdAt: new Date(now).toISOString() },
-    { role: "assistant", content: "hi back", createdAt: new Date(now + 1).toISOString() },
+    { id: "m1", role: "user", content: "hello", createdAt: new Date(now).toISOString() },
+    { id: "m2", role: "assistant", content: "hi back", createdAt: new Date(now + 1).toISOString() },
   ])
 })
 
@@ -120,7 +120,7 @@ test("import adds repository and machine scopes to new sessions only, as live ca
     sessions: async ({ filters }) => ({ items: filters.id === "live" ? [{ id: "live" }] : [] }),
     session: async (id, options) => {
       created.push({ id, scopes: options.scopes ?? null })
-      return { addMessages: async () => [] }
+      return { addMessages: async () => [], messages: async () => [] }
     },
   }
   const result = await executeOpenCodeImport({

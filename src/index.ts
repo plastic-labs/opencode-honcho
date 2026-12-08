@@ -11,18 +11,18 @@ import { createCommandMatcher, isGeneratedPrompt } from "./v2/commands.js"
 import {
   HOST,
   PEER_CONFIG,
+  SCOPES_DENIED_NOTICE,
   chunkContent,
   honchoSessionId,
   hostFieldPatch,
   isRecord,
+  isScopeDenied,
   isSlashCommand,
   loadSettings,
   migrateConfig,
+  legacyEnvNotices,
   readConfig,
   resolveConfigPath,
-  ENV_CHANGE,
-  envTransferNotice,
-  staleEnvNotices,
   sessionScopes,
   LEGACY,
   timestampToIso,
@@ -275,10 +275,7 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
 
   // Once per plugin instance: move an older config's settings into hosts.opencode.
   const migrated = migrateConfig(configPath).then(async (changed) => {
-    const settingsMoved = changed.filter((c) => !c.startsWith(ENV_CHANGE))
-    if (settingsMoved.length) await log("info", `Moved Honcho settings into hosts.${HOST} in ${configPath}.`, { changed: settingsMoved })
-    const envMoved = envTransferNotice(changed, configPath, host.directory)
-    if (envMoved) await log("warn", envMoved)
+    if (changed.length) await log("info", `Moved Honcho settings into hosts.${HOST} in ${configPath}.`, { changed })
   })
 
   let reportedConfig = false
@@ -289,7 +286,7 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
     if (!reportedConfig) {
       reportedConfig = true
       for (const warning of current.warnings) await log("warn", `${warning} Run \`honcho doctor\` to fix it.`)
-      for (const stale of staleEnvNotices(configPath)) await log("warn", stale)
+      for (const note of current.legacyEnv) await log("warn", note)
       if (!current.configured) await log("warn", "Honcho is not configured for OpenCode; run /honcho:setup.", { configPath })
     }
     if (current.auth?.reauthRequired && !reportedReauth) {
@@ -333,6 +330,8 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
   const childSessions = new Set<string>()
   const commandPrompts = new Map<string, number>()
   const runtimes = new Map<string, Promise<SessionRuntime>>()
+  // The key can't add sessions to scopes (it isn't workspace-level): later sessions skip them.
+  let scopesDenied = false
   const injections = new Map<string, Promise<string | null>>()
 
   const runtimeKey = (s: Settings, sessionID: string) => [s.baseUrl, s.workspace, s.peerName, s.aiPeer, sessionID].join("\u0000")
@@ -344,14 +343,25 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
     // them to a session that has messages queues a backfill. Honcho is asked rather than trusting
     // OpenCode's session.created, which a resumed session never sends and `opencode run` can miss.
     const existing = await honcho.sessions({ filters: { id }, size: 1 })
-    const scopes = existing.items.length ? null : await sessionScopes(sessionDirectories.get(sessionID) ?? host.directory)
-    const session = await honcho.session(id, {
-      peers: [
-        [s.peerName, { ...PEER_CONFIG }],
-        [s.aiPeer, { ...PEER_CONFIG }],
-      ],
-      ...(scopes?.length ? { scopes } : {}),
-    })
+    let scopes =
+      existing.items.length || scopesDenied ? null : await sessionScopes(sessionDirectories.get(sessionID) ?? host.directory)
+    const peers: [string, typeof PEER_CONFIG][] = [
+      [s.peerName, { ...PEER_CONFIG }],
+      [s.aiPeer, { ...PEER_CONFIG }],
+    ]
+    let session
+    try {
+      session = await honcho.session(id, { peers, ...(scopes?.length ? { scopes } : {}) })
+    } catch (error) {
+      // Only a workspace-level key may add a session to scopes; save the session without them.
+      if (!scopes?.length || !isScopeDenied(error)) throw error
+      scopes = null
+      if (!scopesDenied) {
+        scopesDenied = true
+        await log("warn", SCOPES_DENIED_NOTICE)
+      }
+      session = await honcho.session(id, { peers })
+    }
     return { honcho, session, scopes }
   }
 
@@ -454,7 +464,13 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
   // ---- capture ----
 
   /** Save a user turn. Slash commands, their expansions and subagent prompts are skipped. */
-  const captureUserPrompt = async (sessionID: string, text: string, createdAt: string | undefined, source: string) => {
+  const captureUserPrompt = async (
+    sessionID: string,
+    text: string,
+    createdAt: string | undefined,
+    source: string,
+    messageId?: string,
+  ) => {
     const message = text.trim()
     if (!message || childSessions.has(sessionID)) return false
     const commandAt = commandPrompts.get(sessionID)
@@ -472,7 +488,9 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
     return withSession(
       sessionID,
       async (runtime, s) => {
-        const count = await addMessages(runtime, s.peerName, message, { source: "opencode", event: source }, createdAt)
+        // The OpenCode message id lets /honcho:import skip what live capture already saved.
+        const metadata = { source: "opencode", event: source, ...(messageId ? { messageId } : {}) }
+        const count = await addMessages(runtime, s.peerName, message, metadata, createdAt)
         await log("debug", "Honcho saved the user message.", { sessionId: sessionID, parts: count })
         return true
       },
@@ -634,7 +652,7 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
         ai: { id: s.aiPeer, observe_me: PEER_CONFIG.observeMe, observe_others: PEER_CONFIG.observeOthers },
       },
       telemetry: telemetryIdentity(telemetryFor(sessionID)),
-      warnings: [...s.warnings.map((warning) => `${warning} Run \`honcho doctor\` to fix it.`), ...shadowed],
+      warnings: [...s.warnings.map((warning) => `${warning} Run \`honcho doctor\` to fix it.`), ...shadowed, ...s.legacyEnv],
     }
   }
 
@@ -919,7 +937,13 @@ export const createHonchoRuntimePlugin =
           input.sessionID,
           extractModelId(isRecord(output.message) ? output.message : undefined) ?? extractModelId(input),
         )
-        await core.captureUserPrompt(input.sessionID, extractText(output.parts), timestampToIso(output.message?.time?.created), "chat.message")
+        await core.captureUserPrompt(
+          input.sessionID,
+          extractText(output.parts),
+          timestampToIso(output.message?.time?.created),
+          "chat.message",
+          typeof output.message?.id === "string" ? output.message.id : undefined,
+        )
       },
       "experimental.chat.system.transform": async (input, output) => {
         if (!input.sessionID) return
@@ -955,8 +979,6 @@ export const __testing = {
   ensureHonchoSkillInstalled,
   renderSessionStart,
   loadSettings,
-  ENV_CHANGE,
-  envTransferNotice,
-  staleEnvNotices,
+  legacyEnvNotices,
 }
 export default HonchoRuntimePlugin

@@ -114,7 +114,7 @@ export const setup = async (ctx: PluginContext) => {
       await core.log("debug", "Honcho skipped a generated or slash command prompt.", { sessionId: event.sessionID })
       return
     }
-    await core.captureUserPrompt(event.sessionID, text, timestampToIso(Date.now()), "session.prompt")
+    await core.captureUserPrompt(event.sessionID, text, timestampToIso(Date.now()), "session.prompt", event.messageID)
   })
 
   // Directives and the peer card, fetched once per session; nothing else is added per request.
