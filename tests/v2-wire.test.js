@@ -11,6 +11,7 @@ import path from "node:path"
 const fakeContext = ({ directory = process.cwd(), subscribe } = {}) => {
   const hooks = { session: [], tool: [], shell: [] }
   const tools = []
+  const sessionInfo = new Map()
   const subscribers = []
   const hook = (bucket) => async (name, callback) => {
     bucket.push({ name, callback })
@@ -37,6 +38,13 @@ const fakeContext = ({ directory = process.cwd(), subscribe } = {}) => {
     },
     session: {
       hook: hook(hooks.session),
+      // OpenCode's session lookup: a top-level session in this location unless `sessionInfo`
+      // says otherwise; an Error entry makes the lookup fail.
+      get: async ({ sessionID }) => {
+        const info = sessionInfo.get(sessionID) ?? { location: { directory }, parentID: null }
+        if (info instanceof Error) throw info
+        return info
+      },
     },
     shell: { hook: hook(hooks.shell) },
     tool: {
@@ -53,7 +61,7 @@ const fakeContext = ({ directory = process.cwd(), subscribe } = {}) => {
     const event = { type, data, created: Date.now(), ...(location ? { location: { directory: location } } : {}) }
     subscribers.shift()({ value: event, done: false })
   }
-  return { ctx, hooks, tools, find, emit }
+  return { ctx, hooks, tools, find, emit, sessionInfo }
 }
 
 describe("OpenCode 2 entrypoints", () => {
@@ -72,6 +80,7 @@ describe("OpenCode 2 entrypoints", () => {
     expect(typeof mod.default.setup).toBe("function")
     expect(mod.__testing.buildCommandsV2({}).map((c) => c.slash.name)).toEqual([
       "honcho:setup",
+      "honcho:login",
       "honcho:status",
       "honcho:settings",
       "honcho:config",
@@ -79,46 +88,35 @@ describe("OpenCode 2 entrypoints", () => {
     ])
   })
 
-  test("setup registers hooks, tools, and injects the system instruction", async () => {
+  test("setup registers the session hooks and tools, and no tool or shell hooks", async () => {
     const home = await mkdtemp(path.join(os.tmpdir(), "honcho-v2-"))
     const configPath = path.join(home, "config.json")
-    await writeFile(configPath, JSON.stringify({ peerName: "wire", baseUrl: "http://127.0.0.1:9", hosts: { opencode: { recallMode: "tools" } } }))
-
-    const { ctx, hooks, tools, find } = fakeContext()
-    ctx.options = { configPath }
-    const mod = await import("../dist/server.js")
-    const cleanup = await mod.default.setup(ctx)
-
-    expect(hooks.session.map((h) => h.name).sort()).toEqual(["compaction", "context", "prompt"])
-    expect(hooks.tool.map((h) => h.name)).toEqual(["execute.after"])
-    expect(hooks.shell.map((h) => h.name)).toEqual(["create.before"])
-    expect(tools.map((t) => t.name).sort()).toEqual([
-      "honcho_chat",
-      "honcho_create_conclusion",
-      "honcho_get_config",
-      "honcho_search",
-      "honcho_set_config",
-      "honcho_setup",
-      "honcho_status",
-    ])
-    // zod 4 objects implement Standard Schema, which v2 accepts as a tool input schema.
-    expect(typeof tools[0].input["~standard"]).toBe("object")
-
-    const context = { sessionID: "ses_wire", agent: "build", model: { providerID: "anthropic", id: "claude" }, system: [], messages: [], options: {}, tools: {} }
-    await find(hooks.session, "context")(context)
-    expect(context.system).toHaveLength(1) // recallMode=tools: instruction only, no snapshot
-    expect(context.system[0].text).toContain("## Honcho Memory")
-
-    const shell = { command: "ls", cwd: home, timeout: 1, shell: "sh", env: {} }
-    await find(hooks.shell, "create.before")(shell)
-    expect(shell.env.HONCHO_URL).toBe("http://127.0.0.1:9")
-
-    const status = JSON.parse(await tools.find((t) => t.name === "honcho_status").execute({}, { sessionID: "ses_wire" }).then((r) => r.content))
-    expect(status.telemetry.hostVersion).toBe("2.0.16")
-    expect(status.configured).toBe(true)
-
-    expect(typeof cleanup).toBe("function")
-    await cleanup()
+    // No API key: the core skips network work but registers everything.
+    await writeFile(configPath, JSON.stringify({ hosts: { opencode: { peerName: "wire" } } }))
+    const saved = process.env.HONCHO_API_KEY
+    delete process.env.HONCHO_API_KEY
+    try {
+      const { ctx, hooks, tools } = fakeContext()
+      ctx.options = { configPath }
+      const cleanup = await (await import("../dist/server.js")).default.setup(ctx)
+      expect(hooks.session.map((h) => h.name).sort()).toEqual(["context", "prompt"])
+      expect(hooks.tool).toEqual([]) // tool calls aren't captured (#58)
+      expect(hooks.shell).toEqual([]) // no HONCHO_* variables in shell tools
+      expect(tools.map((t) => t.name).sort()).toEqual([
+        "honcho_chat",
+        "honcho_create_conclusion",
+        "honcho_get_config",
+        "honcho_search",
+        "honcho_set_config",
+        "honcho_setup",
+        "honcho_status",
+      ])
+      // zod 4 objects implement Standard Schema, which v2 accepts as a tool input schema.
+      expect(typeof tools[0].input["~standard"]).toBe("object")
+      await cleanup()
+    } finally {
+      if (saved !== undefined) process.env.HONCHO_API_KEY = saved
+    }
   })
 })
 
@@ -144,6 +142,7 @@ describe("OpenCode 2 cleanup", () => {
       const { ctx, emit } = fakeContext()
       ctx.options = { configPath }
       const cleanup = await (await import("../dist/server.js")).default.setup(ctx)
+      await emit("session.text.ended", { sessionID: "ses_a", assistantMessageID: "msg_a", text: "reply" }, ctx.location.directory)
       await emit("session.step.ended", { sessionID: "ses_a", assistantMessageID: "msg_a" }, ctx.location.directory)
       while (requests === 0) await new Promise((resolve) => setTimeout(resolve, 5))
 
@@ -214,6 +213,72 @@ describe("OpenCode 2 event scoping", () => {
         if (saved[key] === undefined) delete process.env[key]
         else process.env[key] = saved[key]
       }
+    }
+  })
+})
+
+describe("OpenCode 2 session classification", () => {
+  test("no peer card for a subagent's session, or for one whose lookup failed until it succeeds", async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), "honcho-v2-"))
+    const configPath = path.join(home, "config.json")
+    await writeFile(configPath, JSON.stringify({ hosts: { opencode: { apiKey: "test-key", peerName: "wire" } } }))
+    const saved = { key: process.env.HONCHO_API_KEY, url: process.env.HONCHO_BASE_URL }
+    delete process.env.HONCHO_API_KEY
+    delete process.env.HONCHO_BASE_URL
+    const realFetch = globalThis.fetch
+    const realError = console.error
+    const requests = []
+    globalThis.fetch = async (url, init = {}) => {
+      const { pathname } = new URL(String(url))
+      const body = typeof init.body === "string" ? JSON.parse(init.body) : {}
+      requests.push({ pathname, body })
+      const payload = pathname.endsWith("/card")
+        ? { peer_card: ["Likes tea"] }
+        : pathname.endsWith("/list")
+          ? { items: [], total: 0, page: 1, size: 1, pages: 0 }
+          : pathname.endsWith("/messages")
+            ? body.messages.map((m, i) => ({ id: `m${i}`, content: m.content, peer_id: m.peer_id, session_id: "s", workspace_id: "w", metadata: {}, created_at: new Date(0).toISOString(), token_count: 1 }))
+            : { id: body.id, metadata: {}, configuration: {}, created_at: new Date(0).toISOString(), is_active: true }
+      return new Response(JSON.stringify(payload), { headers: { "content-type": "application/json" } })
+    }
+    console.error = () => {}
+    try {
+      const { ctx, hooks, find, sessionInfo } = fakeContext()
+      ctx.options = { configPath }
+      const cleanup = await (await import("../dist/server.js")).default.setup(ctx)
+      const context = find(hooks.session, "context")
+      const prompt = find(hooks.session, "prompt")
+      const request = (sessionID) => ({ sessionID, agent: "build", model: { providerID: "anthropic", id: "claude" }, system: [], messages: [], options: {}, tools: {} })
+      const typed = (sessionID, text) => ({ sessionID, prompt: { text }, metadata: undefined })
+
+      // A subagent's session: no peer card, and its prompt isn't saved as the user's.
+      sessionInfo.set("ses_child", { location: { directory: ctx.location.directory }, parentID: "ses_parent" })
+      const child = request("ses_child")
+      await context(child)
+      expect(child.system).toEqual([])
+      await prompt(typed("ses_child", "Search the repo for TODOs and report back."))
+
+      // A failed lookup: nothing injected or saved, and the next hook asks again.
+      sessionInfo.set("ses_flaky", new Error("server busy"))
+      const flaky = request("ses_flaky")
+      await context(flaky)
+      expect(flaky.system).toEqual([])
+      await prompt(typed("ses_flaky", "This turn's type is unknown."))
+      sessionInfo.delete("ses_flaky")
+      const retried = request("ses_flaky")
+      await context(retried)
+      expect(retried.system).toHaveLength(1)
+      expect(retried.system[0].text).toContain("Profile: Likes tea")
+      await prompt(typed("ses_flaky", "Now it is a top-level session."))
+
+      await cleanup()
+      const savedTexts = requests.filter((r) => r.pathname.endsWith("/messages")).flatMap((r) => r.body.messages.map((m) => m.content))
+      expect(savedTexts).toEqual(["Now it is a top-level session."])
+    } finally {
+      globalThis.fetch = realFetch
+      console.error = realError
+      if (saved.key !== undefined) process.env.HONCHO_API_KEY = saved.key
+      if (saved.url !== undefined) process.env.HONCHO_BASE_URL = saved.url
     }
   })
 })

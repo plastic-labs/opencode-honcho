@@ -1,117 +1,202 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import os from "node:os"
-import path from "node:path"
-import { mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises"
 
 import tuiModule, { __testing } from "../dist/tui.js"
 
-test("native TUI Honcho commands register slash aliases including import", () => {
+test("native TUI Honcho commands register slash aliases including login and import", () => {
   const commands = __testing.buildCommands({})
-  assert.deepEqual(commands.map((command) => command.value), [
-    "honcho.setup",
-    "honcho.status",
-    "honcho.settings",
-    "honcho.config",
-    "honcho.import",
-  ])
   assert.deepEqual(
     commands.map((command) => command.slash?.name),
-    ["honcho:setup", "honcho:status", "honcho:settings", "honcho:config", "honcho:import"],
+    ["honcho:setup", "honcho:login", "honcho:status", "honcho:settings", "honcho:config", "honcho:import"],
   )
   assert.equal(tuiModule.id, "@honcho-ai/opencode-honcho")
 })
 
-test("tui saveSettings persists only supported root and host fields", async () => {
-  const homeDir = await mkdtemp(path.join(os.tmpdir(), "honcho-tui-clean-fields-"))
-  const sharedConfigDir = path.join(homeDir, ".honcho")
-  const configPath = path.join(sharedConfigDir, "config.json")
-  const previousHome = process.env.HOME
-  const previousUserProfile = process.env.USERPROFILE
-
-  await mkdir(sharedConfigDir, { recursive: true })
-  await writeFile(configPath, JSON.stringify({}, null, 2))
-  process.env.HOME = homeDir
-  process.env.USERPROFILE = homeDir
-
+test("tui honors OPENCODE_HONCHO_CONFIG_PATH", () => {
+  const previous = process.env.OPENCODE_HONCHO_CONFIG_PATH
+  process.env.OPENCODE_HONCHO_CONFIG_PATH = "/tmp/honcho-override/custom.json"
   try {
-    await __testing.saveSettings({
-      apiKey: "key",
-      baseUrl: "https://api.honcho.dev",
-      hosts: {
-        opencode: {
-          workspace: "opencode",
-          aiPeer: "opencode",
-          recallMode: "hybrid",
-          sessionStrategy: "per-directory",
-          writeFrequency: "session",
-          peerModel: "hierarchical",
-          baseUrl: "http://127.0.0.1:8000",
-        },
+    assert.equal(__testing.sharedConfigPath(), "/tmp/honcho-override/custom.json")
+    assert.match(__testing.settingsMessage(__testing.sharedConfigPath()), /hosts\.opencode in \/tmp\/honcho-override\/custom\.json/)
+  } finally {
+    if (previous === undefined) delete process.env.OPENCODE_HONCHO_CONFIG_PATH
+    else process.env.OPENCODE_HONCHO_CONFIG_PATH = previous
+  }
+})
+
+test("upgrading a 0.2.1 config keeps the peer, workspace and key it was using", async () => {
+  const { mkdtemp, readFile, writeFile } = await import("node:fs/promises")
+  const { tmpdir } = await import("node:os")
+  const path = await import("node:path")
+  const { __testing: core } = await import("../dist/index.js")
+  const dir = await mkdtemp(path.join(tmpdir(), "honcho-migrate-"))
+  const configPath = path.join(dir, "config.json")
+  // 0.2.1 sent `user-<peerName>` and read workspace only from its own block, never the top level.
+  const before = { apiKey: "k", peerName: "Sam", workspace: "other", hosts: { opencode: { workspace: "W", sessionStrategy: "per-directory" } } }
+  await writeFile(configPath, JSON.stringify(before))
+
+  assert.ok((await core.migrateConfig(configPath)).length)
+  const after = JSON.parse(await readFile(configPath, "utf-8"))
+  assert.equal(after.hosts.opencode.peerName, "user-sam")
+  assert.equal(after.hosts.opencode.workspace, "w")
+  assert.equal(after.hosts.opencode.apiKey, "k")
+  assert.equal(after.hosts.opencode.sessionStrategy, undefined)
+  assert.equal(after.peerName, "Sam") // top level untouched
+  assert.deepEqual(await core.migrateConfig(configPath), []) // already migrated
+})
+
+test("sign-in falls back to the honcho-cli OAuth client while opencode-honcho is unknown", async () => {
+  const sent = []
+  const fetch = async (_url, init) => {
+    const clientId = new URLSearchParams(init.body).get("client_id")
+    sent.push(clientId)
+    const body = clientId === "opencode-honcho"
+      ? { error: "invalid_client" }
+      : { device_code: "d", user_code: "ABCD-EFGH", verification_uri: "https://honcho.dev/device", expires_in: 600, interval: 5 }
+    return new Response(JSON.stringify(body), { status: clientId === "opencode-honcho" ? 401 : 200, headers: { "content-type": "application/json" } })
+  }
+  const { clientId, device } = await __testing.startDeviceSignIn({ fetch })
+  assert.deepEqual(sent, ["opencode-honcho", "honcho-cli"])
+  assert.equal(clientId, "honcho-cli")
+  assert.equal(device.userCode, "ABCD-EFGH")
+})
+
+test("a sign-in cancelled while the last token request is in flight saves nothing", async () => {
+  const { mkdtemp, readFile } = await import("node:fs/promises")
+  const os = await import("node:os")
+  const path = await import("node:path")
+  const dir = await mkdtemp(path.join(os.tmpdir(), "honcho-login-"))
+  const configPath = path.join(dir, "config.json")
+  const saved = { path: process.env.OPENCODE_HONCHO_CONFIG_PATH, url: process.env.HONCHO_BASE_URL, key: process.env.HONCHO_API_KEY }
+  process.env.OPENCODE_HONCHO_CONFIG_PATH = configPath
+  delete process.env.HONCHO_BASE_URL
+  delete process.env.HONCHO_API_KEY
+  const realFetch = globalThis.fetch
+  let tokenRequested
+  const tokenRequest = new Promise((resolve) => (tokenRequested = resolve))
+  let closeDialog
+  const dialogClosed = new Promise((resolve) => (closeDialog = resolve))
+  globalThis.fetch = async (url) => {
+    const json = (body) => new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } })
+    if (String(url).endsWith("/device_authorization")) {
+      return json({ device_code: "d", user_code: "ABCD-EFGH", verification_uri: "https://app.honcho.dev/device", expires_in: 600, interval: 1 })
+    }
+    // The user closes the dialog while this request is in flight; then the approval lands.
+    tokenRequested()
+    await dialogClosed
+    return json({ access_token: "at", refresh_token: "rt", expires_in: 3600, token_type: "Bearer", scope: "write" })
+  }
+  const alerts = []
+  const session = {
+    dialogs: {
+      alert: async ({ title }) => {
+        alerts.push(title)
+        if (title === "Sign in to Honcho") {
+          await tokenRequest
+          closeDialog()
+        }
       },
-    })
-
-    const persisted = JSON.parse(await readFile(configPath, "utf-8"))
-    assert.equal(persisted.apiKey, "key")
-    assert.equal(persisted.workspace, undefined)
-    assert.equal(persisted.hosts.opencode.workspace, "opencode")
-    assert.equal(persisted.hosts.opencode.writeFrequency, undefined)
-    assert.equal(persisted.hosts.opencode.baseUrl, undefined)
-  } finally {
-    if (previousHome === undefined) delete process.env.HOME
-    else process.env.HOME = previousHome
-    if (previousUserProfile === undefined) delete process.env.USERPROFILE
-    else process.env.USERPROFILE = previousUserProfile
+    },
   }
-})
-
-test("tui honors OPENCODE_HONCHO_CONFIG_PATH override for reads, writes, and display", async () => {
-  const homeDir = await mkdtemp(path.join(os.tmpdir(), "honcho-tui-override-"))
-  const globalConfigPath = path.join(homeDir, ".honcho", "config.json")
-  const overrideDir = path.join(homeDir, "override")
-  const overrideConfigPath = path.join(overrideDir, "custom.json")
-  const previousHome = process.env.HOME
-  const previousUserProfile = process.env.USERPROFILE
-  const previousOverride = process.env.OPENCODE_HONCHO_CONFIG_PATH
-
-  await mkdir(overrideDir, { recursive: true })
-  await writeFile(overrideConfigPath, JSON.stringify({ peerName: "override-peer" }, null, 2))
-  process.env.HOME = homeDir
-  process.env.USERPROFILE = homeDir
-  process.env.OPENCODE_HONCHO_CONFIG_PATH = overrideConfigPath
-
   try {
-    assert.equal(__testing.sharedConfigPath(), overrideConfigPath)
-
-    const readBack = await __testing.readSharedConfig()
-    assert.equal(readBack.peerName, "override-peer")
-
-    await __testing.saveSettings({
-      apiKey: "key",
-      baseUrl: "https://api.honcho.dev",
-      hosts: { opencode: { workspace: "opencode" } },
-    })
-    const persisted = JSON.parse(await readFile(overrideConfigPath, "utf-8"))
-    assert.equal(persisted.apiKey, "key")
-    assert.equal(persisted.peerName, "override-peer")
-    assert.rejects(readFile(globalConfigPath, "utf-8"))
-
-    assert.match(__testing.settingsMessage({}), new RegExp(`Config path: ${overrideConfigPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`))
+    assert.equal(await __testing.runLogin(session), false)
+    assert.deepEqual(alerts, ["Sign in to Honcho"]) // no "Signed in" dialog
+    const file = await readFile(configPath, "utf-8").catch(() => "{}")
+    assert.equal(JSON.parse(file).hosts?.opencode?.oauth, undefined)
   } finally {
-    if (previousHome === undefined) delete process.env.HOME
-    else process.env.HOME = previousHome
-    if (previousUserProfile === undefined) delete process.env.USERPROFILE
-    else process.env.USERPROFILE = previousUserProfile
-    if (previousOverride === undefined) delete process.env.OPENCODE_HONCHO_CONFIG_PATH
-    else process.env.OPENCODE_HONCHO_CONFIG_PATH = previousOverride
+    globalThis.fetch = realFetch
+    for (const [key, env] of [["path", "OPENCODE_HONCHO_CONFIG_PATH"], ["url", "HONCHO_BASE_URL"], ["key", "HONCHO_API_KEY"]]) {
+      if (saved[key] === undefined) delete process.env[env]
+      else process.env[env] = saved[key]
+    }
   }
 })
 
-test("tui shows endpoint.baseUrl when there is no top-level baseUrl", () => {
-  const url = (settings) => __testing.settingsMessage(settings).match(/Base URL: (.*)/)[1]
-  const endpoint = { baseUrl: "http://selfhosted:8000" }
-  assert.equal(url({ endpoint }), "http://selfhosted:8000")
-  assert.equal(url({ endpoint: { baseUrl: "http://top:1" }, hosts: { opencode: { endpoint } } }), "http://selfhosted:8000")
-  assert.equal(url({ baseUrl: "http://explicit:9", endpoint }), "http://explicit:9")
-  assert.equal(url({}), "https://api.honcho.dev")
+const envFixture = async (contents) => {
+  const { mkdtemp, writeFile } = await import("node:fs/promises")
+  const os = await import("node:os")
+  const path = await import("node:path")
+  const { __testing: core } = await import("../dist/index.js")
+  const dir = await mkdtemp(path.join(os.tmpdir(), "honcho-env-"))
+  const configPath = path.join(dir, "config.json")
+  if (contents !== undefined) await writeFile(configPath, JSON.stringify(contents))
+  return { core, configPath }
+}
+
+const withEnv = async (vars, fn) => {
+  const names = ["HONCHO_WORKSPACE", "HONCHO_WORKSPACE_ID"]
+  const saved = Object.fromEntries(names.map((n) => [n, process.env[n]]))
+  for (const n of names) delete process.env[n]
+  Object.assign(process.env, vars)
+  try {
+    return await fn()
+  } finally {
+    for (const n of names) {
+      if (saved[n] === undefined) delete process.env[n]
+      else process.env[n] = saved[n]
+    }
+  }
+}
+
+const FILE = { hosts: { opencode: { apiKey: "k", workspace: "from-file", schemaVersion: 2 } } }
+
+// [name, file, env, workspace] — 0.2.1's precedence: HONCHO_WORKSPACE > HONCHO_WORKSPACE_ID > file > default.
+const WORKSPACE_CASES = [
+  ["the new name wins", FILE, { HONCHO_WORKSPACE: "new-ws", HONCHO_WORKSPACE_ID: "old-ws" }, "new-ws"],
+  ["the old name beats the file", FILE, { HONCHO_WORKSPACE_ID: "old-ws" }, "old-ws"],
+  ["then the file", FILE, {}, "from-file"],
+  ["then the default", { hosts: { opencode: { apiKey: "k", schemaVersion: 2 } } }, {}, "opencode"],
+]
+
+test("HONCHO_WORKSPACE_ID is a runtime alias with 0.2.1's precedence, and nothing is written to the file", async () => {
+  const { readFile } = await import("node:fs/promises")
+  for (const [name, file, env, workspace] of WORKSPACE_CASES) {
+    const { core, configPath } = await envFixture(file)
+    const before = await readFile(configPath, "utf-8")
+    await withEnv(env, async () => {
+      await core.migrateConfig(configPath)
+      assert.equal((await core.loadSettings(configPath, { refresh: false })).workspace, workspace, name)
+    })
+    assert.equal(await readFile(configPath, "utf-8"), before, `${name}: file unchanged`)
+  }
+})
+
+test("status and log name the old variable while it supplies the workspace", async () => {
+  const { core, configPath } = await envFixture(FILE)
+  await withEnv({ HONCHO_WORKSPACE_ID: "client-acme" }, async () => {
+    const s = await core.loadSettings(configPath, { refresh: false })
+    assert.deepEqual(s.legacyEnv, [
+      "HONCHO_WORKSPACE_ID=client-acme is in effect; rename it to HONCHO_WORKSPACE, or unset it and set workspace in hosts.opencode to use one workspace everywhere.",
+    ])
+    const status = __testing.statusMessage(s)
+    assert.match(status, /Workspace: client-acme \(from HONCHO_WORKSPACE_ID; the new name is HONCHO_WORKSPACE\)/)
+    assert.match(status, /HONCHO_WORKSPACE_ID=client-acme is in effect/)
+  })
+  await withEnv({ HONCHO_WORKSPACE_ID: "client-acme", HONCHO_WORKSPACE: "new-ws" }, async () => {
+    assert.deepEqual(core.legacyEnvNotices(process.env), [])
+  })
+  await withEnv({}, async () => {
+    const s = await core.loadSettings(configPath, { refresh: false })
+    assert.deepEqual(s.legacyEnv, [])
+    assert.doesNotMatch(__testing.statusMessage(s), /HONCHO_WORKSPACE_ID/)
+  })
+})
+
+test("a hosts.opencode block written as the README shows, with no schemaVersion, is taken as written", async () => {
+  const { mkdtemp, readFile, writeFile } = await import("node:fs/promises")
+  const { tmpdir } = await import("node:os")
+  const path = await import("node:path")
+  const { __testing: core } = await import("../dist/index.js")
+  const dir = await mkdtemp(path.join(tmpdir(), "honcho-migrate-"))
+  const configPath = path.join(dir, "config.json")
+  const block = { apiKey: "k", peerName: "sam", workspace: "w", aiPeer: "opencode", baseUrl: "http://127.0.0.1:8000" }
+  await writeFile(configPath, JSON.stringify({ hosts: { opencode: block, claude_code: { peerName: "sam" } } }))
+
+  await core.migrateConfig(configPath)
+  const after = JSON.parse(await readFile(configPath, "utf-8"))
+  assert.deepEqual(after.hosts.opencode, { ...block, schemaVersion: 2 }) // not user-user, baseUrl kept
+  assert.deepEqual(after.hosts.claude_code, { peerName: "sam" })
+  const s = await core.loadSettings(configPath, { refresh: false })
+  assert.equal(s.peerName, "sam")
+  assert.equal(s.baseUrl, "http://127.0.0.1:8000")
 })

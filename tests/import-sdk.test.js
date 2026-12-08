@@ -34,8 +34,6 @@ test("import walks every project with scope=project and reads whole transcripts 
   const plan = await planOpenCodeImport({
     client,
     workspaceId: "ws",
-    sessionStrategy: "per-session",
-    agentPeerId: "opencode",
     statePath: path.join(dir, "state.json"),
     days: 7,
     includeMessages: true,
@@ -45,9 +43,10 @@ test("import walks every project with scope=project and reads whole transcripts 
   expect(calls[0]).toMatchObject({ scope: "project", roots: true, limit: expect.any(Number) })
   expect(calls[0].start).toBeGreaterThan(now - 8 * 86_400_000)
   expect(calls[2]).toEqual({ sessionID: "a" })
+  expect(plan.sessions[0].honchoSessionKey).toBe("a") // the OpenCode session id
   expect(plan.sessions[0].messages).toEqual([
-    { role: "user", content: "hello", createdAt: new Date(now).toISOString() },
-    { role: "assistant", content: "hi back", createdAt: new Date(now + 1).toISOString() },
+    { id: "m1", role: "user", content: "hello", createdAt: new Date(now).toISOString() },
+    { id: "m2", role: "assistant", content: "hi back", createdAt: new Date(now + 1).toISOString() },
   ])
 })
 
@@ -84,8 +83,6 @@ test("v2 source pages sessions newest-first until the window, then reads transcr
   const plan = await planOpenCodeImport({
     source: transcriptSourceFromV2Client(client),
     workspaceId: "ws",
-    sessionStrategy: "per-session",
-    agentPeerId: "opencode",
     statePath: path.join(dir, "state.json"),
     days: 7,
     includeMessages: true,
@@ -96,7 +93,49 @@ test("v2 source pages sessions newest-first until the window, then reads transcr
   expect(calls[2]).toEqual({ sessionID: "s0", order: "asc", limit: 200 })
   expect(plan.sessions).toHaveLength(200)
   expect(plan.sessions[0].messages).toEqual([
-    { role: "user", content: "hello", createdAt: new Date(now).toISOString() },
-    { role: "assistant", content: "hi back", createdAt: new Date(now + 1).toISOString() },
+    { id: "m1", role: "user", content: "hello", createdAt: new Date(now).toISOString() },
+    { id: "m2", role: "assistant", content: "hi back", createdAt: new Date(now + 1).toISOString() },
+  ])
+})
+
+test("import adds repository and machine scopes to new sessions only, as live capture does", async () => {
+  const { executeOpenCodeImport, transcriptSourceFromV2Client: v2Source } = await import("../dist/import.js")
+  const now = Date.now()
+  const root = await mkdtemp(path.join(os.tmpdir(), "honcho-import-scopes-"))
+  const repo = path.join(root, "my-repo")
+  const { execFileSync } = await import("node:child_process")
+  const { mkdir } = await import("node:fs/promises")
+  await mkdir(repo)
+  execFileSync("git", ["init", "-q", repo])
+  const session = (id) => ({ id, title: id, projectID: "p", location: { directory: repo }, time: { created: now, updated: now } })
+  const client = {
+    session: { list: async () => ({ data: [session("fresh"), session("live")], cursor: {} }) },
+    message: {
+      list: async () => ({ data: [{ id: "m1", type: "user", text: "hello", time: { created: now } }], cursor: {} }),
+    },
+  }
+  const created = []
+  const honcho = {
+    // "live" already exists in Honcho (live capture made it); "fresh" doesn't.
+    sessions: async ({ filters }) => ({ items: filters.id === "live" ? [{ id: "live" }] : [] }),
+    session: async (id, options) => {
+      created.push({ id, scopes: options.scopes ?? null })
+      return { addMessages: async () => [], messages: async () => [] }
+    },
+  }
+  const result = await executeOpenCodeImport({
+    source: v2Source(client),
+    honcho,
+    workspaceId: "ws",
+    userPeerId: "user",
+    agentPeerId: "opencode",
+    statePath: path.join(root, "state.json"),
+    days: 7,
+  })
+  expect(result.errors).toEqual([])
+  const host = os.hostname().split(".")[0].toLowerCase().replace(/[^a-z0-9_-]/g, "-")
+  expect(created).toEqual([
+    { id: "fresh", scopes: [...new Set(["my-repo", host])] },
+    { id: "live", scopes: null },
   ])
 })
