@@ -6,7 +6,7 @@
       "name": "@honcho-ai/opencode-honcho",
       "dependencies": {
         "@honcho-ai/harness-plugin-core": "^0.2.0",
-        "@honcho-ai/sdk": "^2.8.0",
+        "@honcho-ai/sdk": "^2.11.0",
         "zod": "^4.1.8",
       },
       "devDependencies": {
@@ -79,7 +79,7 @@
 
     "@honcho-ai/harness-plugin-core": ["@honcho-ai/harness-plugin-core@0.2.0", "", {}, "sha512-Pw/Br+Huk3fLJADkqkZJBJ8bXszXG/G0/JW/yVwgyIuW764EVNKQL3bMzjjic53QuRL2ORaY6Wcvvow3psGrtg=="],
 
-    "@honcho-ai/sdk": ["@honcho-ai/sdk@2.9.0", "", { "dependencies": { "zod": "4.0.0" } }, "sha512-fGuph0r+AxDzzecIysot00a2UNAA/63fBMqAeokmnrSD+rVPpsj6zjUDwjh4myfEm55ICZ1pUrZcda/bmX7+qQ=="],
+    "@honcho-ai/sdk": ["@honcho-ai/sdk@2.11.0", "", { "dependencies": { "zod": "4.0.0" } }, "sha512-rIpOcInNkLqc+eRWwdgS+qi8mpZU2vOE3CxiegYmW0xrdRtJNXTFuQb3iR+cJ8ot5d72JIKri2C6K7F50Unsxg=="],
 
     "@isaacs/cliui": ["@isaacs/cliui@8.0.2", "", { "dependencies": { "string-width": "^5.1.2", "string-width-cjs": "npm:string-width@^4.2.0", "strip-ansi": "^7.0.1", "strip-ansi-cjs": "npm:strip-ansi@^6.0.1", "wrap-ansi": "^8.1.0", "wrap-ansi-cjs": "npm:wrap-ansi@^7.0.0" } }, "sha512-O8jcjabXaleOG9DQ0+ARXWZBTfnP4WNAqzuiJK7ll44AmxGKv/J2M4TPjxjY3znBCfvBXFzucm1twdyFybFqEA=="],
 

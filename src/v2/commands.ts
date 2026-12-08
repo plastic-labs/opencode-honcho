@@ -31,21 +31,89 @@ const BUILTIN_OPENINGS = [
 ]
 const BUILTIN_MIN_CHARS = 1500
 
-const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+const isSpace = (char: string | undefined) => char !== undefined && /\s/.test(char)
+
+const skipSpace = (text: string, pos: number) => {
+  while (pos < text.length && isSpace(text[pos])) pos++
+  return pos
+}
 
 /**
- * An anchored pattern for what `evaluateTemplate` can produce from `template`: placeholders and
- * `!\`cmd\`` output are wildcards; whitespace is loose because the result is trimmed; a template
- * without placeholders gets any arguments appended after a blank line. Null when too little of the
- * template is fixed text to recognise it.
+ * Where one fixed piece of a template ends when it starts at `pos`, or -1. Its words must appear
+ * in order with any whitespace (or none) between them, as `evaluateTemplate`'s trimmed output can.
  */
-export const compileTemplate = (template: string): RegExp | null => {
+const matchWordsAt = (text: string, pos: number, words: string[]) => {
+  for (let i = 0; i < words.length; i++) {
+    if (i > 0) pos = skipSpace(text, pos)
+    if (!text.startsWith(words[i], pos)) return -1
+    pos += words[i].length
+  }
+  return pos
+}
+
+/** The earliest end of `words` matched at or after `from` for which `accept(end)` holds, or -1. */
+const findWords = (text: string, from: number, words: string[], accept: (end: number) => boolean) => {
+  let best = -1
+  for (let start = text.indexOf(words[0], from); start >= 0; start = text.indexOf(words[0], start + 1)) {
+    if (best >= 0 && start >= best) break
+    const end = matchWordsAt(text, start, words)
+    if (end >= 0 && accept(end) && (best < 0 || end < best)) best = end
+  }
+  return best
+}
+
+/** A test for whether a prompt is an expansion of one command template. */
+export type TemplateMatcher = (prompt: string) => boolean
+
+/**
+ * What `evaluateTemplate` can produce from `template`: placeholders and `!\`cmd\`` output are
+ * wildcards; whitespace is loose because the result is trimmed; a template without placeholders
+ * gets any arguments appended after a blank line. Null when too little of the template is fixed
+ * text to recognise it.
+ *
+ * The fixed pieces are matched in order without a regex, so a template with adjacent placeholders
+ * (`$1$2$3`) can't make a long prompt backtrack: the work is bounded by prompt length times the
+ * template's fixed text.
+ */
+export const compileTemplate = (template: string): TemplateMatcher | null => {
   const text = template.trim()
-  const literals = text.split(HOLE)
-  if (literals.join("").replace(/\s+/g, "").length < MIN_LITERAL_CHARS) return null
-  const body = literals.map((part) => escape(part).replace(/\s+/g, "\\s*")).join("[\\s\\S]*?")
-  const appended = PLACEHOLDER.test(text) ? "" : "(?:\\s*\\n\\n[\\s\\S]*)?"
-  return new RegExp(`^\\s*${body}${appended}\\s*$`)
+  const pieces = text.split(HOLE).map((part) => part.split(/\s+/).filter(Boolean))
+  if (pieces.flat().join("").length < MIN_LITERAL_CHARS) return null
+  const appendable = !PLACEHOLDER.test(text)
+  const last = pieces.length - 1
+
+  // What may follow the template's last fixed text: only whitespace, or (with no placeholders)
+  // whitespace holding a blank line and then the appended arguments.
+  const tailOk = (prompt: string, end: number) => {
+    const after = skipSpace(prompt, end)
+    if (after === prompt.length) return true
+    return appendable && prompt.slice(end, after).includes("\n\n")
+  }
+
+  return (prompt: string) => {
+    let pos = skipSpace(prompt, 0)
+    for (let i = 0; i <= last; i++) {
+      const words = pieces[i]
+      const isLast = i === last
+      if (words.length === 0) {
+        // A hole at the very start or end: the wildcard takes whatever is there.
+        if (isLast) return true
+        continue
+      }
+      if (i === 0) {
+        // The first fixed text is anchored at the start.
+        pos = matchWordsAt(prompt, pos, words)
+        if (pos < 0) return false
+        if (isLast) return tailOk(prompt, pos)
+        continue
+      }
+      // After a wildcard: the earliest end, and for the last piece one that ends the prompt.
+      pos = findWords(prompt, pos, words, isLast ? (end) => tailOk(prompt, end) : () => true)
+      if (pos < 0) return false
+      if (isLast) return true
+    }
+    return true
+  }
 }
 
 const readText = (file: string) => {
@@ -91,10 +159,30 @@ const parseJsonc = (text: string): unknown => {
     }
   }
   try {
-    return JSON.parse(out.replace(/,(\s*[}\]])/g, "$1"))
+    return JSON.parse(stripTrailingCommas(out))
   } catch {
     return null
   }
+}
+
+/** Drops a `,` that only whitespace separates from a `}` or `]`, skipping string contents. */
+const stripTrailingCommas = (text: string) => {
+  let out = ""
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i]
+    if (char === '"') {
+      let j = i + 1
+      while (j < text.length && text[j] !== '"') j += text[j] === "\\" ? 2 : 1
+      out += text.slice(i, j + 1)
+      i = j
+    } else if (char === ",") {
+      const next = skipSpace(text, i + 1)
+      if (text[next] !== "}" && text[next] !== "]") out += char
+    } else {
+      out += char
+    }
+  }
+  return out
 }
 
 /** `commands` (and the 1.x `command` key 2.x still reads) from one config document. */
@@ -174,7 +262,7 @@ const REFRESH_MS = 5_000
 
 /** A matcher for one plugin location, re-reading the command sources at most every few seconds. */
 export const createCommandMatcher = (directory: string) => {
-  let compiled: RegExp[] = []
+  let compiled: TemplateMatcher[] = []
   let loadedAt = 0
   return (prompt: string) => {
     if (Date.now() - loadedAt > REFRESH_MS) {
@@ -183,7 +271,7 @@ export const createCommandMatcher = (directory: string) => {
     }
     const text = prompt.trim()
     if (text.length >= BUILTIN_MIN_CHARS && BUILTIN_OPENINGS.some((opening) => text.startsWith(opening))) return true
-    return compiled.some((pattern) => pattern.test(text))
+    return compiled.some((matches) => matches(text))
   }
 }
 

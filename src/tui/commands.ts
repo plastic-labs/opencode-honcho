@@ -151,6 +151,9 @@ export const runLogin = async (session: TuiSession, intro: string[] = []) => {
   try {
     const tokens = await polling
     finished = true
+    // The dialog can close while the last token request is in flight; a grant that arrives after
+    // the user cancelled is dropped, not saved.
+    if (cancelled) return false
     await saveGrant(configPath, HOST, tokens)
     await session.dialogs.alert({
       title: "Signed in to Honcho",

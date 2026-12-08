@@ -75,6 +75,10 @@ test("a session: config moved into hosts.opencode, one Honcho session with scope
         serverUrl: new URL("http://127.0.0.1:4096"),
         $: {},
       })
+      // 0.2.1 exported HONCHO_API_KEY to every shell tool; no shell hook now.
+      expect(Object.keys(hooks).filter((name) => name.startsWith("shell"))).toEqual([])
+      // Tool calls aren't captured (#58): no tool.execute.* hook.
+      expect(Object.keys(hooks).filter((name) => name.startsWith("tool.execute"))).toEqual([])
       const sessionID = "ses_Abc123"
       await hooks.event({ event: { type: "session.created", properties: { info: { id: sessionID, directory: repo, version: "1.18.25" } } } })
 
@@ -95,7 +99,9 @@ test("a session: config moved into hosts.opencode, one Honcho session with scope
       await hooks["command.execute.before"]({ command: "review", sessionID, arguments: "" }, { parts: [] })
       await prompt("Review the staged diff and list problems.") // the command's expansion
       await prompt("/honcho:status")
-      await prompt("x".repeat(50_000))
+      // Indented lines, so every split lands on whitespace the parts must keep.
+      const long = `Start\n${Array.from({ length: 1_200 }, (_, i) => `    line ${i}: ${"y".repeat(28)}\n`).join("")}tail`
+      await prompt(long)
       for (const [index, text] of ["Noted: bun", "Done."].entries()) {
         const messageID = `msg_${index}`
         await hooks.event({ event: { type: "message.part.updated", properties: { part: { id: `p${index}`, sessionID, messageID, type: "text", text } } } })
@@ -112,14 +118,15 @@ test("a session: config moved into hosts.opencode, one Honcho session with scope
       const saved = honcho.calls.slice(turn).filter((c) => c.pathname.endsWith("/messages")).flatMap((c) => c.body.messages)
       expect(saved.map((m) => [m.peer_id, m.content.slice(0, 12)])).toEqual([
         ["user", "I always use"],
-        ["user", "[Part 1/3] x"],
-        ["user", "[Part 2/3] x"],
-        ["user", "[Part 3/3] x"],
+        ["user", "[Part 1/3] S"],
+        ["user", "[Part 2/3] \n"],
+        ["user", "[Part 3/3] \n"],
         ["opencode", "Noted: bun"],
         ["opencode", "Done."],
       ])
       expect(saved[0].content).toBe("I always use bun, never npm.")
-      expect(saved.slice(1, 4).reduce((n, m) => n + m.content.replace(/^\[Part \d\/3\] /, "").length, 0)).toBe(50_000)
+      // The parts rejoin to the original byte for byte: no trimmed whitespace at the splits.
+      expect(saved.slice(1, 4).map((m) => m.content.replace(/^\[Part \d\/3\] /, "")).join("")).toBe(long)
 
       // Directives + peer card, identical on every request; the card is fetched once.
       expect(system[0]).toHaveLength(1)

@@ -1,10 +1,24 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 - unreleased
+
+Breaking: settings move into `hosts.opencode`, and per-turn recall and the `HONCHO_*` shell variables are gone (below).
 
 - Settings live only in `hosts.opencode` (`apiKey` or a `/honcho:login` sign-in, `peerName`, `workspace`, `aiPeer`, `baseUrl`); on first start, older configs get the key, server, workspace and peer the old version used written there, so memory stays under the same `user-<peerName>` peer. `recallMode`, `observationMode`, `sessionStrategy`, `removeUserPrefix` and `agentObserveMe` are gone.
 - One Honcho session per OpenCode session, joined to the repository and host scopes when created. Every user and assistant message is saved (long ones split into parts); slash commands (including their expansions on 2.x), goal and scheduled prompts, subagent prompts and tool summaries are not.
 - Memory is injected once per session (directives and your peer card); `honcho_chat` takes `scope`, `workspace` and `reasoning_level`. Per-turn recall, automatic conclusions and the `HONCHO_*` shell variables are removed.
+
+- `HONCHO_WORKSPACE_ID` still sets the workspace for this release, with a deprecation warning at startup; use `HONCHO_WORKSPACE`.
+
+### Fixed
+
+- A `hosts.opencode` block written by hand as the README shows (with `peerName` or `baseUrl`, no `schemaVersion`) is taken as written. It used to be re-read the way 0.2.1 read the file, which turned `peerName` into `user-user` and dropped `baseUrl`, sending a self-hosted user's key to Honcho Cloud.
+- Long messages split into parts keep the whitespace at each split, so the parts rejoin to the original text exactly. Imported transcripts are split the same way.
+- Imported sessions join the repository and host scopes, as live sessions do, when Honcho doesn't have them yet.
+- OpenCode 2.x: a session whose lookup fails is not treated as a top-level session. Nothing is saved or injected for it until a lookup succeeds, so a subagent's prompts are never saved as the user's and it never gets the peer card. The context hook now classifies a session before it adds the peer card.
+- OpenCode 2.x: matching a prompt against custom command templates no longer backtracks; a template with adjacent placeholders (`$1$2$3`) can't stall a long prompt. JSONC trailing commas are removed only outside strings, so a template containing `,}` is matched as written.
+- Closing the sign-in dialog while the last token request is in flight no longer saves the grant.
+- The `OPENCODE_HONCHO_TRACE_EVENTS` log records a prompt's length, not its text.
 
 ## 0.2.1
 

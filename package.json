@@ -1,6 +1,6 @@
 {
   "name": "@honcho-ai/opencode-honcho",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "type": "module",
   "description": "Honcho memory integration for OpenCode (1.x and 2.x)",
   "license": "MIT",
@@ -58,7 +58,7 @@
   },
   "dependencies": {
     "@honcho-ai/harness-plugin-core": "^0.2.0",
-    "@honcho-ai/sdk": "^2.8.0",
+    "@honcho-ai/sdk": "^2.11.0",
     "zod": "^4.1.8"
   },
   "devDependencies": {

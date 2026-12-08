@@ -45,3 +45,53 @@ test("2.x slash command expansions are recognised; typed prompts and harness pro
   expect(__testing.isGeneratedPrompt({ schedule: { id: "s1" } })).toBe(true)
   expect(__testing.isGeneratedPrompt(undefined)).toBe(false)
 })
+
+// Adjacent placeholders used to compile to back-to-back lazy wildcards, and a long prompt with the
+// template's opening but not its ending made the matcher backtrack. It now matches the fixed text in
+// order with bounded work.
+test("a template with adjacent placeholders rejects a long non-matching prompt quickly", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "honcho-commands-"))
+  const global = path.join(root, "config")
+  const project = path.join(root, "repo")
+  await mkdir(project, { recursive: true })
+  await mkdir(global, { recursive: true })
+  await writeFile(
+    path.join(global, "opencode.json"),
+    JSON.stringify({ commands: { report: { template: "Prepare a detailed report: $1$2$3$4$5 [END]" } } }),
+  )
+  const saved = { dir: process.env.OPENCODE_CONFIG_DIR }
+  process.env.OPENCODE_CONFIG_DIR = global
+  try {
+    const isCommand = __testing.createCommandMatcher(project)
+    expect(isCommand("Prepare a detailed report: q3 revenue by region [END]")).toBe(true)
+    const started = performance.now()
+    expect(isCommand(`Prepare a detailed report: ${"a ".repeat(50_000)}`)).toBe(false)
+    expect(performance.now() - started).toBeLessThan(500)
+  } finally {
+    if (saved.dir === undefined) delete process.env.OPENCODE_CONFIG_DIR
+    else process.env.OPENCODE_CONFIG_DIR = saved.dir
+  }
+})
+
+// JSONC trailing commas are dropped only outside strings: a template that contains ",}" keeps it.
+test("a JSONC template containing ,} is matched as written", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "honcho-commands-"))
+  const global = path.join(root, "config")
+  const project = path.join(root, "repo")
+  await mkdir(project, { recursive: true })
+  await mkdir(global, { recursive: true })
+  await writeFile(
+    path.join(project, "opencode.jsonc"),
+    '{\n  // a comment forces the JSONC path\n  "commands": { "explain": { "template": "Explain ,} in this code, line by line" }, },\n}',
+  )
+  const saved = { dir: process.env.OPENCODE_CONFIG_DIR }
+  process.env.OPENCODE_CONFIG_DIR = global
+  try {
+    const isCommand = __testing.createCommandMatcher(project)
+    expect(isCommand("Explain ,} in this code, line by line")).toBe(true)
+    expect(isCommand("Explain } in this code, line by line")).toBe(false)
+  } finally {
+    if (saved.dir === undefined) delete process.env.OPENCODE_CONFIG_DIR
+    else process.env.OPENCODE_CONFIG_DIR = saved.dir
+  }
+})

@@ -20,6 +20,7 @@ import {
   migrateConfig,
   readConfig,
   resolveConfigPath,
+  deprecatedEnvNotice,
   sessionScopes,
   LEGACY,
   timestampToIso,
@@ -283,6 +284,8 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
     if (!reportedConfig) {
       reportedConfig = true
       for (const warning of current.warnings) await log("warn", `${warning} Run \`honcho doctor\` to fix it.`)
+      const deprecated = deprecatedEnvNotice()
+      if (deprecated) await log("warn", deprecated)
       if (!current.configured) await log("warn", "Honcho is not configured for OpenCode; run /honcho:setup.", { configPath })
     }
     if (current.auth?.reauthRequired && !reportedReauth) {
@@ -946,5 +949,7 @@ export const __testing = {
   extractSessionId,
   ensureHonchoSkillInstalled,
   renderSessionStart,
+  loadSettings,
+  deprecatedEnvNotice,
 }
 export default HonchoRuntimePlugin

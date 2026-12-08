@@ -3,7 +3,7 @@ import path from "node:path"
 import type { TuiPlugin } from "@opencode-ai/plugin/tui"
 import type { Plugin as TuiPluginV2 } from "@opencode/plugin/tui"
 import { Honcho } from "@honcho-ai/sdk"
-import { PEER_CONFIG, chunkContent, honchoSessionId, isRecord, timestampToIso, userHomeDir } from "./core.js"
+import { PEER_CONFIG, chunkContent, honchoSessionId, isRecord, sessionScopes, timestampToIso, userHomeDir } from "./core.js"
 
 /** OpenCode 1.x SDK client, as handed to the TUI plugin. */
 export type OpenCodeClient = Parameters<TuiPlugin>[0]["client"]
@@ -330,11 +330,16 @@ export const executeOpenCodeImport = async (options: ExecuteImportOptions): Prom
   for (const sessionPlan of plan.sessions) {
     if (sessionPlan.skippedReason || !sessionPlan.messages) continue
     try {
+      // Repository and machine scopes, as live capture adds them: only to a session Honcho doesn't
+      // have yet, since adding a scope to one that holds messages queues a backfill.
+      const existing = await options.honcho.sessions({ filters: { id: sessionPlan.honchoSessionKey }, size: 1 })
+      const scopes = existing.items.length ? null : await sessionScopes(sessionPlan.directory)
       const session = await options.honcho.session(sessionPlan.honchoSessionKey, {
         peers: [
           [options.userPeerId, { ...PEER_CONFIG }],
           [options.agentPeerId, { ...PEER_CONFIG }],
         ],
+        ...(scopes?.length ? { scopes } : {}),
       })
       // Long messages are split into [Part i/N] messages, never truncated.
       const payload = sessionPlan.messages.flatMap((message) =>

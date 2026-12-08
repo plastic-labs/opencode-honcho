@@ -76,21 +76,29 @@ export const setup = async (ctx: PluginContext) => {
   }
 
   // `opencode run` creates its session before this instance's event stream is live, so
-  // session.created can be missed. The first prompt of a session not seen yet asks OpenCode
-  // for its directory and whether it is a subagent's (those are skipped).
+  // session.created can be missed. A session not seen yet is looked up for its directory and
+  // whether it is a subagent's (those are skipped). Until a lookup succeeds the session's type
+  // is unknown: nothing is captured or injected for it, and the next hook asks again.
   const seen = new Set<string>()
-  const learnSession = async (sessionID: string) => {
-    if (seen.has(sessionID)) return
-    seen.add(sessionID)
-    try {
-      const info = await ctx.session.get({ sessionID })
-      core.noteSession(sessionID, info.location?.directory ?? null, info.parentID ?? null)
-    } catch (error) {
-      await core.log("debug", "Honcho could not read the OpenCode session.", {
-        sessionId: sessionID,
-        message: error instanceof Error ? error.message : String(error),
-      })
+  const LOOKUP_ATTEMPTS = 2
+  const learnSession = async (sessionID: string): Promise<boolean> => {
+    if (seen.has(sessionID)) return true
+    for (let attempt = 1; attempt <= LOOKUP_ATTEMPTS; attempt++) {
+      try {
+        const info = await ctx.session.get({ sessionID })
+        seen.add(sessionID)
+        core.noteSession(sessionID, info.location?.directory ?? null, info.parentID ?? null)
+        return true
+      } catch (error) {
+        if (attempt === LOOKUP_ATTEMPTS) {
+          await core.log("warn", "Honcho could not read the OpenCode session, so it skipped this turn.", {
+            sessionId: sessionID,
+            message: error instanceof Error ? error.message : String(error),
+          })
+        }
+      }
     }
+    return false
   }
 
   // 2.x sends a slash command's expansion through this same hook, untagged; see ./commands.ts.
@@ -98,9 +106,10 @@ export const setup = async (ctx: PluginContext) => {
 
   await ctx.session.hook("prompt", async (event) => {
     sessionDirectories.set(event.sessionID, here)
-    await learnSession(event.sessionID)
     const text = typeof event.prompt.text === "string" ? event.prompt.text : ""
-    if (trace) await core.log("debug", "prompt", { sessionId: event.sessionID, metadata: event.metadata ?? null, text: text.slice(0, 120) })
+    // Length only: prompt text can hold credentials, and skipped prompts reach this line too.
+    if (trace) await core.log("debug", "prompt", { sessionId: event.sessionID, metadata: event.metadata ?? null, chars: text.length })
+    if (!(await learnSession(event.sessionID))) return
     if (isGeneratedPrompt(event.metadata) || isCommandExpansion(text)) {
       await core.log("debug", "Honcho skipped a generated or slash command prompt.", { sessionId: event.sessionID })
       return
@@ -111,6 +120,8 @@ export const setup = async (ctx: PluginContext) => {
   // Directives and the peer card, fetched once per session; nothing else is added per request.
   await ctx.session.hook("context", async (event) => {
     core.rememberSessionModel(event.sessionID, modelId(event.model))
+    // Classify first, so a subagent's session never gets the peer card.
+    if (!(await learnSession(event.sessionID))) return
     const block = await core.sessionStartBlock(event.sessionID)
     if (block) event.system.push({ type: "text", text: block })
   })

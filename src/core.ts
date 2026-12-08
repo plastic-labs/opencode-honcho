@@ -16,6 +16,7 @@ import {
   resolveConfig,
   type Credential,
   type HostConfig,
+  type LegacyReader,
 } from "@honcho-ai/harness-plugin-core"
 
 /** This plugin's block in `~/.honcho/config.json`: `hosts.opencode`. */
@@ -25,8 +26,22 @@ export const HOST = "opencode"
  * How opencode-honcho 0.2.1 and earlier read the file. Until `hosts.opencode` is migrated,
  * every read and write goes through it, so the plugin keeps the key, server, workspace and
  * peer (`user-<peerName>` unless `removeUserPrefix` was set) that the old version used.
+ *
+ * 0.2.1 kept `peerName` and `baseUrl` only at the top level and never read or wrote them under
+ * `hosts.opencode`. A block that has either was written for this version (by hand from the
+ * README, which shows no `schemaVersion`, or by another tool), so it is taken as it stands.
+ * Re-reading it the 0.2.1 way would turn `peerName` into `user-user` and drop `baseUrl`,
+ * sending a self-hosted user's key to Honcho Cloud.
  */
-export const LEGACY = opencodeHonchoReader
+export const LEGACY: LegacyReader = (file, host) => {
+  const hosts = isRecord(file?.hosts) ? file.hosts : {}
+  const block = isRecord(hosts[host]) ? hosts[host] : null
+  if (block && (typeof block.peerName === "string" || typeof block.baseUrl === "string")) {
+    const own = (key: string) => (typeof block[key] === "string" && block[key] !== "" ? (block[key] as string) : undefined)
+    return { apiKey: own("apiKey"), peerName: own("peerName"), workspace: own("workspace"), aiPeer: own("aiPeer"), baseUrl: own("baseUrl") }
+  }
+  return opencodeHonchoReader(file, host)
+}
 
 export const DEFAULTS = { workspace: "opencode", aiPeer: "opencode" } as const
 
@@ -63,18 +78,35 @@ export const resolveConfigPath = (override?: string) => {
 
 export const readConfig = (configPath: string) => readConfigFile({ HONCHO_CONFIG_PATH: configPath })
 
+// Strips leading and trailing `-` without `/^-+|-+$/`, which CodeQL flags as a polynomial regex.
+const trimDashes = (value: string) => {
+  let start = 0
+  let end = value.length
+  while (start < end && value[start] === "-") start++
+  while (end > start && value[end - 1] === "-") end--
+  return value.slice(start, end)
+}
+
 /** Honcho ids allow letters, digits, `_` and `-`; anything else becomes `-`. */
 export const toHonchoId = (value: string, fallback: string) =>
-  value.trim().replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || fallback
+  trimDashes(value.trim().replace(/[^A-Za-z0-9_-]+/g, "-")) || fallback
 
 /** The Honcho session for an OpenCode session: its own id, sanitized. */
 export const honchoSessionId = (openCodeSessionId: string) => toHonchoId(openCodeSessionId, "session")
 
-// HONCHO_URL predates HONCHO_BASE_URL in this plugin; keep honoring it.
+// HONCHO_URL and HONCHO_WORKSPACE_ID predate HONCHO_BASE_URL and HONCHO_WORKSPACE in this plugin;
+// keep honoring them. HONCHO_WORKSPACE_ID is read for one more release (see deprecatedEnvNotice).
 const configEnv = () => ({
   ...process.env,
   HONCHO_BASE_URL: process.env.HONCHO_BASE_URL || process.env.HONCHO_URL,
+  HONCHO_WORKSPACE: process.env.HONCHO_WORKSPACE || process.env.HONCHO_WORKSPACE_ID,
 })
+
+/** A one-line notice when a deprecated env var is in use, else null. */
+export const deprecatedEnvNotice = () =>
+  process.env.HONCHO_WORKSPACE_ID && !process.env.HONCHO_WORKSPACE
+    ? "HONCHO_WORKSPACE_ID is deprecated and will stop working in the next release; set HONCHO_WORKSPACE instead."
+    : null
 
 export type Settings = {
   configPath: string
@@ -176,7 +208,10 @@ export const sessionScopes = async (cwd: string) => {
 // Under Honcho's 25k-char per-message cap, with room for the [Part i/N] prefix.
 const MAX_MESSAGE_CHARS = 24_000
 
-/** Split a long message into `[Part i/N]` chunks at line or word boundaries. Never truncates. */
+/**
+ * Split a long message into `[Part i/N]` chunks at line or word boundaries. Never truncates:
+ * with the prefixes removed, the parts concatenate back to the input byte for byte.
+ */
 export const chunkContent = (content: string, maxSize = MAX_MESSAGE_CHARS): string[] => {
   if (content.length <= maxSize) return [content]
   const chunks: string[] = []
@@ -190,7 +225,7 @@ export const chunkContent = (content: string, maxSize = MAX_MESSAGE_CHARS): stri
     if (split < maxSize * 0.25) split = remaining.lastIndexOf(" ", maxSize)
     if (split < maxSize * 0.25) split = maxSize
     chunks.push(remaining.slice(0, split))
-    remaining = remaining.slice(split).trimStart()
+    remaining = remaining.slice(split)
   }
   return chunks.map((chunk, index) => `[Part ${index + 1}/${chunks.length}] ${chunk}`)
 }
