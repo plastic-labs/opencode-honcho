@@ -276,8 +276,9 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
   }
 
   // Once per plugin instance: move an older config's settings into hosts.opencode.
-  const migrated = migrateConfig(configPath).then(async (changed) => {
+  const migrated = migrateConfig(configPath).then(async ({ changed, notices }) => {
     if (changed.length) await log("info", `Moved Honcho settings into hosts.${HOST} in ${configPath}.`, { changed })
+    for (const notice of notices) await log("warn", notice)
   })
 
   let reportedConfig = false

@@ -24,7 +24,7 @@ test("tui honors OPENCODE_HONCHO_CONFIG_PATH", () => {
   }
 })
 
-test("upgrading a 0.2.1 config keeps the peer, workspace and key it was using", async () => {
+test("upgrading a 0.2.1 config keeps the peer and key it was using, and the workspace as written", async () => {
   const { mkdtemp, readFile, writeFile } = await import("node:fs/promises")
   const { tmpdir } = await import("node:os")
   const path = await import("node:path")
@@ -35,14 +35,14 @@ test("upgrading a 0.2.1 config keeps the peer, workspace and key it was using", 
   const before = { apiKey: "k", peerName: "Sam", workspace: "other", hosts: { opencode: { workspace: "W", sessionStrategy: "per-directory" } } }
   await writeFile(configPath, JSON.stringify(before))
 
-  assert.ok((await core.migrateConfig(configPath)).length)
+  assert.ok((await core.migrateConfig(configPath)).changed.length)
   const after = JSON.parse(await readFile(configPath, "utf-8"))
   assert.equal(after.hosts.opencode.peerName, "user-sam")
-  assert.equal(after.hosts.opencode.workspace, "w")
+  assert.equal(after.hosts.opencode.workspace, "W") // 0.2.1 sent "w" (#64)
   assert.equal(after.hosts.opencode.apiKey, "k")
   assert.equal(after.hosts.opencode.sessionStrategy, undefined)
   assert.equal(after.peerName, "Sam") // top level untouched
-  assert.deepEqual(await core.migrateConfig(configPath), []) // already migrated
+  assert.deepEqual(await core.migrateConfig(configPath), { changed: [], notices: [] }) // already migrated
 })
 
 test("sign-in falls back to the honcho-cli OAuth client while opencode-honcho is unknown", async () => {
@@ -158,6 +158,45 @@ test("HONCHO_WORKSPACE_ID is a runtime alias with 0.2.1's precedence, and nothin
       assert.equal((await core.loadSettings(configPath, { refresh: false })).workspace, workspace, name)
     })
     assert.equal(await readFile(configPath, "utf-8"), before, `${name}: file unchanged`)
+  }
+})
+
+// #64: 0.2.1 lowercased the workspace; this version keeps it as written.
+test("the workspace keeps its case from the file and from HONCHO_WORKSPACE", async () => {
+  const { core, configPath } = await envFixture({ hosts: { opencode: { apiKey: "k", workspace: "HomeOpencode", schemaVersion: 2 } } })
+  await withEnv({}, async () => {
+    await core.migrateConfig(configPath)
+    assert.equal((await core.loadSettings(configPath, { refresh: false })).workspace, "HomeOpencode")
+  })
+  await withEnv({ HONCHO_WORKSPACE: "TeamMemory" }, async () => {
+    assert.equal((await core.loadSettings(configPath, { refresh: false })).workspace, "TeamMemory")
+  })
+})
+
+test("upgrading a 0.2.1 config keeps a capitalised workspace and aiPeer, and says where older memory is", async () => {
+  const { readFile } = await import("node:fs/promises")
+  const { core, configPath } = await envFixture({ apiKey: "k", hosts: { opencode: { workspace: "HomeOpencode", aiPeer: "Open Code" } } })
+  await withEnv({}, async () => {
+    const { notices } = await core.migrateConfig(configPath)
+    const block = JSON.parse(await readFile(configPath, "utf-8")).hosts.opencode
+    assert.equal(block.workspace, "HomeOpencode")
+    assert.equal(block.aiPeer, "Open-Code")
+    const s = await core.loadSettings(configPath, { refresh: false })
+    assert.equal(s.workspace, "HomeOpencode")
+    assert.equal(s.aiPeer, "Open-Code")
+    assert.deepEqual(notices, [
+      'Versions before 0.3.0 lowercased workspace "HomeOpencode" to "homeopencode". It is now used as written, so what was saved before this upgrade is under "homeopencode"; set workspace in hosts.opencode to "homeopencode" to keep using that.',
+      'Versions before 0.3.0 lowercased aiPeer "Open-Code" to "open-code". It is now used as written, so what was saved before this upgrade is under "open-code"; set aiPeer in hosts.opencode to "open-code" to keep using that.',
+    ])
+    assert.deepEqual(await core.migrateConfig(configPath), { changed: [], notices: [] }) // said once
+  })
+
+  // Nothing to say for a lowercase name (used as written all along) or a block written for this version.
+  for (const block of [{ apiKey: "k", workspace: "home-opencode" }, { apiKey: "k", peerName: "sam", workspace: "HomeOpencode" }]) {
+    const other = await envFixture({ hosts: { opencode: block } })
+    await withEnv({}, async () => {
+      assert.deepEqual((await other.core.migrateConfig(other.configPath)).notices, [], JSON.stringify(block))
+    })
   }
 })
 

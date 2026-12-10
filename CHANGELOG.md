@@ -1,6 +1,12 @@
 # Changelog
 
-## 0.3.0 - unreleased
+## Unreleased
+
+### Fixed
+
+- Upgrading from 0.2.1 keeps `workspace` and `aiPeer` as you wrote them (#64). 0.2.1 lowercased both, so `HomeOpencode` was sent as `homeopencode`, and 0.3.0's upgrade wrote the lowercase name into `hosts.opencode`. Names with capitals now move over as written, and the log says where memory saved before the upgrade is. 0.3.0 already used names as written everywhere else.
+
+## 0.3.0
 
 Breaking: settings move into `hosts.opencode`, and per-turn recall and the `HONCHO_*` shell variables are gone (below).
 
