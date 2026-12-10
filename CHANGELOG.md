@@ -1,6 +1,12 @@
 # Changelog
 
-## 0.3.0 - unreleased
+## Unreleased
+
+### Fixed
+
+- The workspace is used exactly as written (#64). 0.2.1 lowercased it, so `HomeOpencode` saved memory to `homeopencode`; 0.3.0 already keeps the case of a workspace set in `hosts.opencode` or `HONCHO_WORKSPACE`. Upgrading from 0.2.1 still writes the lowercased name so memory stays where it was, and now logs a warning that names both and how to switch.
+
+## 0.3.0
 
 Breaking: settings move into `hosts.opencode`, and per-turn recall and the `HONCHO_*` shell variables are gone (below).
 

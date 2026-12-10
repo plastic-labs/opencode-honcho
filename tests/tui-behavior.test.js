@@ -35,14 +35,14 @@ test("upgrading a 0.2.1 config keeps the peer, workspace and key it was using", 
   const before = { apiKey: "k", peerName: "Sam", workspace: "other", hosts: { opencode: { workspace: "W", sessionStrategy: "per-directory" } } }
   await writeFile(configPath, JSON.stringify(before))
 
-  assert.ok((await core.migrateConfig(configPath)).length)
+  assert.ok((await core.migrateConfig(configPath)).changed.length)
   const after = JSON.parse(await readFile(configPath, "utf-8"))
   assert.equal(after.hosts.opencode.peerName, "user-sam")
   assert.equal(after.hosts.opencode.workspace, "w")
   assert.equal(after.hosts.opencode.apiKey, "k")
   assert.equal(after.hosts.opencode.sessionStrategy, undefined)
   assert.equal(after.peerName, "Sam") // top level untouched
-  assert.deepEqual(await core.migrateConfig(configPath), []) // already migrated
+  assert.deepEqual(await core.migrateConfig(configPath), { changed: [], notices: [] }) // already migrated
 })
 
 test("sign-in falls back to the honcho-cli OAuth client while opencode-honcho is unknown", async () => {
@@ -159,6 +159,38 @@ test("HONCHO_WORKSPACE_ID is a runtime alias with 0.2.1's precedence, and nothin
     })
     assert.equal(await readFile(configPath, "utf-8"), before, `${name}: file unchanged`)
   }
+})
+
+// #64: 0.2.1 lowercased the workspace; this version keeps it as written.
+test("the workspace keeps its case from the file and from HONCHO_WORKSPACE", async () => {
+  const { core, configPath } = await envFixture({ hosts: { opencode: { apiKey: "k", workspace: "HomeOpencode", schemaVersion: 2 } } })
+  await withEnv({}, async () => {
+    await core.migrateConfig(configPath)
+    assert.equal((await core.loadSettings(configPath, { refresh: false })).workspace, "HomeOpencode")
+  })
+  await withEnv({ HONCHO_WORKSPACE: "TeamMemory" }, async () => {
+    assert.equal((await core.loadSettings(configPath, { refresh: false })).workspace, "TeamMemory")
+  })
+})
+
+test("upgrading a 0.2.1 config with a capitalised workspace keeps its memory and says how to switch", async () => {
+  const { readFile } = await import("node:fs/promises")
+  const { core, configPath } = await envFixture({ apiKey: "k", hosts: { opencode: { workspace: "HomeOpencode" } } })
+  await withEnv({}, async () => {
+    const { changed, notices } = await core.migrateConfig(configPath)
+    assert.ok(changed.includes("workspace"))
+    assert.equal(JSON.parse(await readFile(configPath, "utf-8")).hosts.opencode.workspace, "homeopencode")
+    assert.deepEqual(notices, [
+      'opencode-honcho 0.2.1 lowercased the workspace "HomeOpencode" and saved your memory to "homeopencode", so hosts.opencode.workspace is now "homeopencode". Workspace names are used as written from now on: set workspace to "HomeOpencode" to use that workspace instead (memory saved so far stays in "homeopencode").',
+    ])
+    assert.deepEqual(await core.migrateConfig(configPath), { changed: [], notices: [] }) // said once
+  })
+
+  // A name 0.2.1 left as it was needs no notice.
+  const lower = await envFixture({ apiKey: "k", hosts: { opencode: { workspace: "home-opencode" } } })
+  await withEnv({}, async () => {
+    assert.deepEqual((await lower.core.migrateConfig(lower.configPath)).notices, [])
+  })
 })
 
 test("status and log name the old variable while it supplies the workspace", async () => {

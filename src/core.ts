@@ -200,17 +200,38 @@ export const hostFieldPatch = (field: HostField, raw: string): Partial<HostConfi
   return { [field]: value || undefined }
 }
 
+/** `hosts.opencode.workspace` as it stands in the file. */
+const savedWorkspace = (configPath: string) => {
+  const hosts = readConfig(configPath).hosts
+  const workspace = isRecord(hosts) && isRecord(hosts[HOST]) ? hosts[HOST].workspace : undefined
+  return typeof workspace === "string" ? workspace.trim() : ""
+}
+
+/**
+ * 0.2.1 lowercased the workspace, so `HomeOpencode` in `hosts.opencode` saved memory to `homeopencode`.
+ * The upgrade keeps the name the memory is under; this says so when that isn't the name that was typed (#64).
+ */
+const workspaceUpgradeNotice = (typed: string, kept: string) => {
+  const wanted = toHonchoId(typed, "")
+  if (!wanted || !kept || wanted === kept || wanted.toLowerCase() !== kept) return ""
+  return `opencode-honcho 0.2.1 lowercased the workspace "${typed}" and saved your memory to "${kept}", so hosts.${HOST}.workspace is now "${kept}". Workspace names are used as written from now on: set workspace to "${wanted}" to use that workspace instead (memory saved so far stays in "${kept}").`
+}
+
 /**
  * Write what opencode-honcho 0.2.1 was using into `hosts.opencode`, once, and drop the keys
  * this version no longer reads. Leaves the top level and other hosts' blocks alone. Returns
- * the settings it moved or removed; empty when the block is already current.
+ * the settings it moved or removed (empty when the block is already current), and a notice
+ * for each one the user should hear about.
  */
-export const migrateConfig = async (configPath: string): Promise<string[]> => {
+export const migrateConfig = async (configPath: string): Promise<{ changed: string[]; notices: string[] }> => {
   try {
-    return await migrateHost(configPath, HOST, DEAD_HOST_KEYS, LEGACY)
+    const typed = savedWorkspace(configPath)
+    const changed = await migrateHost(configPath, HOST, DEAD_HOST_KEYS, LEGACY)
+    const notice = changed.includes("workspace") ? workspaceUpgradeNotice(typed, savedWorkspace(configPath)) : ""
+    return { changed, notices: notice ? [notice] : [] }
   } catch {
     // Never block a session on this; the next start tries again.
-    return []
+    return { changed: [], notices: [] }
   }
 }
 
