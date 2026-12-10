@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- The workspace is used exactly as written (#64). 0.2.1 lowercased it, so `HomeOpencode` saved memory to `homeopencode`; 0.3.0 already keeps the case of a workspace set in `hosts.opencode` or `HONCHO_WORKSPACE`. Upgrading from 0.2.1 still writes the lowercased name so memory stays where it was, and now logs a warning that names both and how to switch.
+- Upgrading from 0.2.1 keeps `workspace` and `aiPeer` as you wrote them (#64). 0.2.1 lowercased both, so `HomeOpencode` was sent as `homeopencode`, and 0.3.0's upgrade wrote the lowercase name into `hosts.opencode`. Names with capitals now move over as written, and the log says where memory saved before the upgrade is. 0.3.0 already used names as written everywhere else.
 
 ## 0.3.0
 
