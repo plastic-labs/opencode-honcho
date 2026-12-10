@@ -164,3 +164,18 @@ On OpenCode 2.x, `opencode plugin add` only accepts npm or Git package specifier
 ```
 
 OpenCode 2.x resolves a local plugin directory by its root `server` and `tui` modules rather than the `exports` map, so the checkout ships `server.js` and `tui.js` shims that re-export `dist/`. Run `bun run build` before starting OpenCode. To test the packed tarball on 2.x, unpack it and point `plugins` at the unpacked directory; `plugin add` does not take tarballs. Plugin logs go to stderr on 2.x (`opencode run --standalone --print-logs`) and to OpenCode's log under `service=opencode-honcho` on 1.x.
+
+### Releases
+
+Maintainers cut releases from the `Release` workflow, which takes the version as a dispatch input:
+
+```bash
+gh workflow run release.yml -f version=0.4.0
+```
+
+The workflow runs the typecheck and tests, stamps the version into `package.json`, and stages it on npm through trusted publishing. No npm token is stored anywhere, and nothing in the repo needs a version bump. A staged version is not installable until a maintainer approves it with 2FA:
+
+1. Wait for npm's malware scan to finish, then approve the staged version in the package's Staged Packages tab on npmjs.com, or run `npm stage list` and `npm stage approve <id>`.
+2. Publish the draft GitHub Release `v0.4.0` that the workflow created. This creates the tag on the commit that was staged.
+
+If the stage is rejected, delete the draft release. Prerelease versions (`0.4.0-rc.1`) stage under the `next` dist-tag. Re-dispatching a version that is already on npm only fills in a missing draft release. Release notes come from the version's section in `CHANGELOG.md`.
