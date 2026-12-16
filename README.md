@@ -75,7 +75,8 @@ The plugin keeps its settings in one block, `hosts.opencode`, in `~/.honcho/conf
       "aiPeer": "opencode",
       "baseUrl": "http://127.0.0.1:8000", // self-hosted only; omit for Honcho Cloud
       "dashboardUrl": "http://127.0.0.1:3000/sessions/{session}", // self-hosted only
-      "sessionStrategy": "per-repo" // optional: chats in a repository share one session
+      "sessionStrategy": "per-repo", // optional: chats in a repository share one session
+      "schemaVersion": 2
     }
   }
 }
@@ -90,6 +91,8 @@ The plugin keeps its settings in one block, `hosts.opencode`, in `~/.honcho/conf
 | `baseUrl` | Honcho Cloud | `HONCHO_BASE_URL` (or `HONCHO_URL`) overrides it. A self-hosted Honcho without auth needs no key |
 | `dashboardUrl` | none | Self-hosted only: the session link `/honcho:status` shows, with `{workspace}` and `{session}` filled in. Honcho Cloud links to app.honcho.dev. Changing `baseUrl` with `/honcho:config` or `/honcho:setup` drops it |
 | `sessionStrategy` | one session per chat | `per-repo`: chats in a git repository share one session, named after it. `per-directory`: chats in a directory share one, named after it |
+
+Keep `"schemaVersion": 2` in the block. A block without it is read as an older version's, so its `sessionStrategy` is dropped.
 
 Upgrading from an older version writes the API key, server, workspace and peer that version was using into `hosts.opencode` on first start, and drops the settings this version no longer has (`recallMode`, `observationMode`, `removeUserPrefix`, `agentObserveMe`, and 0.2.1's `sessionStrategy`). Older versions kept your memory under the peer `user-<peerName>` unless `removeUserPrefix` was `true`, so that is the `peerName` you get, and your memory stays where it was. Older versions also lowercased the workspace and `aiPeer` (`HomeOpencode` was sent as `homeopencode`), so the lowercase name is the one written, and the log says so. Names you set from then on are used as written. The top level and other plugins' blocks are left alone; `honcho doctor` from the Honcho CLI cleans those up once every plugin reads its own block. Both peers join each session with Honcho's defaults: each is modeled from its own messages, neither models the other.
 

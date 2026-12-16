@@ -322,8 +322,14 @@ export const runConfig = async (session: TuiSession) => {
 export const importRoute = (configPath: string): ImportRoute => {
   const clients = new Map<string, ImportTarget["honcho"]>()
   const targets = new Map<string, ReturnType<ImportRoute>>()
+  let refreshed: Promise<unknown> | undefined
   const resolve = async (directory: string) => {
-    const s = await loadSettings(configPath, { refresh: false, cwd: directory })
+    let s = await loadSettings(configPath, { refresh: false, cwd: directory })
+    // Only the global sign-in expires: refresh it once, whichever server the import started from.
+    if (s.auth?.source === "oauth") {
+      await (refreshed ??= loadSettings(configPath))
+      s = await loadSettings(configPath, { refresh: false, cwd: directory })
+    }
     if (!s.saveMessages) return "off" as const
     if (!s.configured) return null
     const key = [s.baseUrl, s.workspace, s.token].join("\u0000")

@@ -417,7 +417,8 @@ export const executeOpenCodeImport = async (options: ExecuteImportOptions): Prom
   let alreadyInHoncho = 0
   const unverifiableSessions: string[] = []
   const errors: string[] = []
-  let scopesDenied = false
+  // Clients whose key can't add sessions to scopes: later sessions through them skip scopes.
+  const scopesDenied = new Set<unknown>()
   // Read once per Honcho session: a project's shared session holds every one of its transcripts.
   const storedBySession = new Map<string, Awaited<ReturnType<typeof storedMessageIds>>>()
 
@@ -428,7 +429,7 @@ export const executeOpenCodeImport = async (options: ExecuteImportOptions): Prom
       // Repository and machine scopes, as live capture adds them: only to a session Honcho doesn't
       // have yet, since adding a scope to one that holds messages queues a backfill.
       const existing = await honcho.sessions({ filters: { id: sessionPlan.honchoSessionKey }, size: 1 })
-      const scopes = existing.items.length || scopesDenied ? null : await sessionScopes(scopeDir ?? sessionPlan.directory)
+      const scopes = existing.items.length || scopesDenied.has(honcho) ? null : await sessionScopes(scopeDir ?? sessionPlan.directory)
       const peers: [string, typeof PEER_CONFIG][] = [
         [userPeerId, { ...PEER_CONFIG }],
         [agentPeerId, { ...PEER_CONFIG }],
@@ -442,7 +443,7 @@ export const executeOpenCodeImport = async (options: ExecuteImportOptions): Prom
       } catch (error) {
         // Only a workspace-level key may add a session to scopes; save the session without them.
         if (!scopes?.length || !isScopeDenied(error)) throw error
-        scopesDenied = true
+        scopesDenied.add(honcho)
         session = await honcho.session(sessionPlan.honchoSessionKey, { peers })
       }
       // The same session live capture writes to: upload only what Honcho doesn't have yet, matched by
@@ -499,7 +500,7 @@ export const executeOpenCodeImport = async (options: ExecuteImportOptions): Prom
     uploadedMessages,
     alreadyInHoncho,
     unverifiableSessions,
-    scopesDenied,
+    scopesDenied: scopesDenied.size > 0,
     errors,
   }
 }

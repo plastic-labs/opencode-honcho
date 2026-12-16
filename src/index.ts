@@ -349,8 +349,8 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
   const createdSessions = new Set<string>()
   const commandPrompts = new Map<string, number>()
   const runtimes = new Map<string, Promise<SessionRuntime>>()
-  // The key can't add sessions to scopes (it isn't workspace-level): later sessions skip them.
-  let scopesDenied = false
+  // Keys that can't add sessions to scopes (not workspace-level), by server: their later sessions skip scopes.
+  const scopesDenied = new Set<string>()
   const injections = new Map<string, Promise<string | null>>()
 
   const runtimeKey = (s: Settings, sessionID: string) =>
@@ -359,12 +359,13 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
   const openSession = async (s: Settings, sessionID: string): Promise<SessionRuntime> => {
     const honcho = createHonchoClient({ apiKey: s.token, baseUrl: s.baseUrl, workspaceId: s.workspace, ...telemetryFor(sessionID) })
     const id = honchoSessionFor(s, sessionID)
+    const credential = [s.baseUrl, s.token].join("\u0000")
     // Scopes attach once, when the Honcho session is first created and still empty; attaching
     // them to a session that has messages queues a backfill. Honcho is asked rather than trusting
     // OpenCode's session.created, which a resumed session never sends and `opencode run` can miss.
     const existing = await honcho.sessions({ filters: { id }, size: 1 })
     let scopes =
-      existing.items.length || scopesDenied ? null : await sessionScopes(s.scopeDir ?? directoryOf(sessionID))
+      existing.items.length || scopesDenied.has(credential) ? null : await sessionScopes(s.scopeDir ?? directoryOf(sessionID))
     const peers: [string, typeof PEER_CONFIG][] = [
       [s.peerName, { ...PEER_CONFIG }],
       [s.aiPeer, { ...PEER_CONFIG }],
@@ -376,8 +377,8 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
       // Only a workspace-level key may add a session to scopes; save the session without them.
       if (!scopes?.length || !isScopeDenied(error)) throw error
       scopes = null
-      if (!scopesDenied) {
-        scopesDenied = true
+      if (!scopesDenied.has(credential)) {
+        scopesDenied.add(credential)
         await log("warn", SCOPES_DENIED_NOTICE)
       }
       session = await honcho.session(id, { peers })
