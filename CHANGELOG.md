@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
+
+### Changed
+
+- Subagent sessions are saved and imported instead of skipped. Their prompts, written by the parent agent, carry `subagent: true` and `parent_session_id`, and the first one `handoff: true`, the keys claude-honcho and codex-honcho use.
+- `/honcho:login` uses only the `opencode-honcho` OAuth client; the `honcho-cli` fallback is gone.
 
 ### Added
 
@@ -11,12 +16,8 @@
 
 ### Fixed
 
-- `/honcho:import` on OpenCode 1.x no longer saves compaction summaries as assistant replies.
 - Upgrading from 0.2.1 logs why a capitalised workspace or `aiPeer` became lowercase (0.2.1 sent it that way, so memory stays where it is) instead of changing it silently (#64).
-
-### Changed
-
-- `/honcho:login` uses only the `opencode-honcho` OAuth client; the `honcho-cli` fallback is gone.
+- `/honcho:import` on OpenCode 1.x no longer saves compaction summaries as assistant replies.
 
 ## 0.3.0
 

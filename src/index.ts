@@ -259,6 +259,8 @@ type SessionRuntime = {
   session: Awaited<ReturnType<Honcho["session"]>>
   /** Scopes attached when this process created the Honcho session; null when it already existed. */
   scopes: string[] | null
+  /** The Honcho session had no messages when this process opened it. */
+  isNew: boolean
 }
 
 /**
@@ -340,8 +342,11 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
 
   // ---- sessions ----
 
-  // Subagent sessions: their "user" turns are the parent agent's task prompts, so nothing is captured or injected.
-  const childSessions = new Set<string>()
+  // Subagent session → its parent. Its prompts are the parent agent's, saved labeled; it gets no peer card.
+  const parentSessions = new Map<string, string>()
+  const promptedSessions = new Set<string>()
+  // Sessions this process saw created: a child's first prompt here is its handoff, even into a shared session.
+  const createdSessions = new Set<string>()
   const commandPrompts = new Map<string, number>()
   const runtimes = new Map<string, Promise<SessionRuntime>>()
   // The key can't add sessions to scopes (it isn't workspace-level): later sessions skip them.
@@ -377,7 +382,7 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
       }
       session = await honcho.session(id, { peers })
     }
-    return { honcho, session, scopes }
+    return { honcho, session, scopes, isNew: !existing.items.length }
   }
 
   const runtimeFor = (s: Settings, sessionID: string) => {
@@ -400,7 +405,7 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
     fallback: T,
     { saving = false } = {},
   ): Promise<T> => {
-    if (!sessionID || childSessions.has(sessionID)) return fallback
+    if (!sessionID) return fallback
     const s = await settings(sessionID)
     if (!s.configured || !s.enabled || (saving && !s.saveMessages)) return fallback
     try {
@@ -427,15 +432,12 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
     return messages.length
   }
 
-  /** What OpenCode says about a session: subagent sessions are skipped, others remember their directory. */
+  /** What OpenCode says about a session: its directory, and its parent if it is a subagent's. */
   const noteSession = (sessionID: string, directory?: string | null, parentID?: string | null) => {
     if (!sessionID) return false
-    if (parentID) {
-      childSessions.add(sessionID)
-      return false
-    }
+    if (parentID) parentSessions.set(sessionID, parentID)
     if (directory) sessionDirectories.set(sessionID, directory)
-    return !childSessions.has(sessionID)
+    return true
   }
 
   /** A new OpenCode session: open its Honcho session now, while it is empty, with the repo and host scopes. */
@@ -443,6 +445,7 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
     // Best effort, never blocks, attempted even when Honcho is not configured.
     void ensureHonchoSkillInstalled()
     if (!noteSession(sessionID, directory, parentID)) return
+    createdSessions.add(sessionID)
     const s = await settings(sessionID)
     if (!s.configured || !s.enabled) return
     try {
@@ -460,7 +463,9 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
 
   const forgetSession = (sessionID: string) => {
     sessionDirectories.delete(sessionID)
-    childSessions.delete(sessionID)
+    parentSessions.delete(sessionID)
+    promptedSessions.delete(sessionID)
+    createdSessions.delete(sessionID)
     commandPrompts.delete(sessionID)
     injections.delete(sessionID)
     models.delete(sessionID)
@@ -480,7 +485,16 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
 
   // ---- capture ----
 
-  /** Save a user turn. Slash commands, their expansions and subagent prompts are skipped. */
+  /** Labels for a subagent's prompt, with claude-honcho's and codex-honcho's keys; `handoff` marks its first. */
+  const agentLabels = (sessionID: string, runtime: SessionRuntime) => {
+    const parent = parentSessions.get(sessionID)
+    if (!parent) return {}
+    const handoff = (createdSessions.has(sessionID) || runtime.isNew) && !promptedSessions.has(sessionID)
+    promptedSessions.add(sessionID)
+    return { subagent: true, parent_session_id: parent, ...(handoff ? { handoff: true } : {}) }
+  }
+
+  /** Save a user turn. Slash commands and their expansions are skipped; a subagent's prompts are labeled. */
   const captureUserPrompt = async (
     sessionID: string,
     text: string,
@@ -489,7 +503,7 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
     messageId?: string,
   ) => {
     const message = text.trim()
-    if (!message || childSessions.has(sessionID)) return false
+    if (!message) return false
     const commandAt = commandPrompts.get(sessionID)
     if (commandAt !== undefined) {
       commandPrompts.delete(sessionID)
@@ -506,7 +520,7 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
       sessionID,
       async (runtime, s) => {
         // The OpenCode message id lets /honcho:import skip what live capture already saved.
-        const metadata = { source: "opencode", event: source, ...(messageId ? { messageId } : {}) }
+        const metadata = { source: "opencode", event: source, ...(messageId ? { messageId } : {}), ...agentLabels(sessionID, runtime) }
         const count = await addMessages(runtime, s.peerName, message, metadata, createdAt)
         await log("debug", "Honcho saved the user message.", { sessionId: sessionID, parts: count })
         return true
@@ -553,10 +567,6 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
   const captureAssistantEvent = async (payload: Record<string, unknown>) => {
     const update = extractCompletedAssistantMessage(payload, assistantParts)
     if (!update) return false
-    if (childSessions.has(update.sessionID)) {
-      assistantParts.delete(update.messageId)
-      return false
-    }
     return saveAssistantMessage(update.sessionID, update.messageId, update.text, update.createdAt, "event.message.updated")
   }
 
@@ -578,7 +588,7 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
       .map(([, value]) => value)
       .join("\n")
       .trim()
-    if (!text || childSessions.has(sessionID)) {
+    if (!text) {
       assistantParts.delete(messageId)
       return false
     }
@@ -627,7 +637,7 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
    * and re-sent unchanged on every request so the prompt prefix stays stable.
    */
   const sessionStartBlock = (sessionID: string) => {
-    if (!sessionID || childSessions.has(sessionID)) return Promise.resolve(null)
+    if (!sessionID || parentSessions.has(sessionID)) return Promise.resolve(null)
     let pending = injections.get(sessionID)
     if (!pending) {
       pending = buildSessionStart(sessionID)

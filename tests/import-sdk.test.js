@@ -41,7 +41,7 @@ test("import walks every project with scope=project and reads whole transcripts 
   })
 
   expect(calls.map((c) => c.directory)).toEqual(["/", dir, undefined])
-  expect(calls[0]).toMatchObject({ scope: "project", roots: true, limit: expect.any(Number) })
+  expect(calls[0]).toMatchObject({ scope: "project", roots: false, limit: expect.any(Number) })
   expect(calls[0].start).toBeGreaterThan(now - 8 * 86_400_000)
   expect(calls[2]).toEqual({ sessionID: "a" })
   expect(plan.sessions[0].honchoSessionKey).toBe("a") // the OpenCode session id
@@ -89,7 +89,7 @@ test("v2 source pages sessions newest-first until the window, then reads transcr
     includeMessages: true,
   })
 
-  expect(calls[0]).toEqual({ order: "desc", limit: 200, parentID: null })
+  expect(calls[0]).toEqual({ order: "desc", limit: 200 })
   expect(calls[1]).toEqual({ cursor: "c1", limit: 200 })
   expect(calls[2]).toEqual({ sessionID: "s0", order: "asc", limit: 200 })
   expect(plan.sessions).toHaveLength(200)
