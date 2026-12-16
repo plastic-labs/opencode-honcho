@@ -145,6 +145,8 @@ const extractTextFromParts = (parts: OpenCodePart[]) => {
 const extractImportMessages = (page: OpenCodeMessagePage): ImportMessage[] => {
   const out: ImportMessage[] = []
   for (const { info, parts } of page) {
+    // A compaction summary is OpenCode's recap of the chat, not a reply; live capture skips it too.
+    if (info.role === "assistant" && info.summary === true) continue
     const content = extractTextFromParts(parts)
     if (!content) continue
     out.push({ id: info.id, role: info.role, content, createdAt: timestampToIso(info.time.created) })

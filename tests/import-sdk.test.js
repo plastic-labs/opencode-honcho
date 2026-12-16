@@ -17,11 +17,12 @@ test("import walks every project with scope=project and reads whole transcripts 
         calls.push(params)
         return { data: params.directory === "/" ? [{ id: "a", directory: os.homedir(), title: "A", time: { created: now, updated: now } }] : [] }
       },
-      // Served newest-first with a tool-only message and an ignored part to prove filtering + sorting.
+      // Served newest-first with a tool-only message, an ignored part and a compaction summary to prove filtering + sorting.
       messages: async (params) => {
         calls.push(params)
         return {
           data: [
+            { info: { id: "m4", role: "assistant", summary: true, time: { created: now + 3 } }, parts: [text("p4", "Summary of the chat so far")] },
             { info: { id: "m3", role: "assistant", time: { created: now + 2 } }, parts: [{ id: "p3", sessionID: "s", messageID: "m3", type: "tool" }] },
             { info: { id: "m2", role: "assistant", time: { created: now + 1 } }, parts: [text("p2", "hi back")] },
             { info: { id: "m1", role: "user", time: { created: now } }, parts: [text("p1", " hello "), text("p1b", "hidden", { ignored: true })] },
