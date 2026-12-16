@@ -6,6 +6,7 @@ import { promisify } from "node:util"
 import {
   DEFAULT_BASE_URL,
   configPath as sharedConfigPath,
+  effectiveBlock,
   ensureFreshCredential,
   normalizeBaseUrl,
   isCloud,
@@ -151,6 +152,8 @@ export type Settings = {
   warnings: string[]
   /** Old env names supplying a setting this start, each with its new name (`legacyEnvNotices`). */
   legacyEnv: string[]
+  /** Session link for a self-hosted server, with `{workspace}` and `{session}` (see `sessionUrl`). */
+  dashboardUrl?: string
 }
 
 /**
@@ -172,6 +175,12 @@ export const loadSettings = async (configPath: string, { refresh = true } = {}):
     warnings.push(`peerName and aiPeer are both "${peerName}"; set different values in hosts.${HOST} so the user and the assistant stay separate peers.`)
   }
   const { token, ...auth } = credential ?? { token: "" }
+  // A link stays with its server, like a key: HONCHO_BASE_URL naming another server drops it.
+  const block = effectiveBlock(file, HOST, LEGACY)
+  const dashboardUrl =
+    typeof block.dashboardUrl === "string" && block.dashboardUrl.trim() && typeof block.baseUrl === "string" && normalizeBaseUrl(block.baseUrl) === resolved.baseUrl
+      ? block.dashboardUrl.trim()
+      : undefined
   return {
     configPath,
     peerName,
@@ -183,19 +192,43 @@ export const loadSettings = async (configPath: string, { refresh = true } = {}):
     configured: (Boolean(credential) || !isCloud(resolved.baseUrl)) && peerName !== aiPeer,
     warnings,
     legacyEnv: legacyEnvNotices(),
+    ...(dashboardUrl && !isCloud(resolved.baseUrl) ? { dashboardUrl } : {}),
   }
 }
 
-/** Settings a user can change in hosts.opencode (besides signing in). */
-export const HOST_FIELDS = ["peerName", "workspace", "aiPeer", "baseUrl", "apiKey"] as const
-export type HostField = (typeof HOST_FIELDS)[number]
+/** Where a Honcho session opens: app.honcho.dev on Honcho Cloud, else `dashboardUrl` filled in, or null. */
+export const sessionUrl = (s: Pick<Settings, "baseUrl" | "workspace" | "dashboardUrl">, session: string): string | null => {
+  const workspace = encodeURIComponent(s.workspace)
+  if (isCloud(s.baseUrl)) return `https://app.honcho.dev/explore?workspace=${workspace}&view=sessions&session=${encodeURIComponent(session)}`
+  // Printed and clickable, so only a parsed http(s) URL with no credentials in it is returned.
+  if (!s.dashboardUrl || /[\s\u0000-\u001f\u007f-\u009f]/.test(s.dashboardUrl)) return null
+  try {
+    const url = new URL(s.dashboardUrl.replaceAll("{workspace}", workspace).replaceAll("{session}", encodeURIComponent(session)))
+    return (url.protocol === "http:" || url.protocol === "https:") && !url.username && !url.password ? url.href : null
+  } catch {
+    return null
+  }
+}
 
-/** A hosts.opencode patch for one field. Blank removes the key; so does Honcho cloud's own URL. */
-export const hostFieldPatch = (field: HostField, raw: string): Partial<HostConfig> => {
+/** `hosts.opencode` as saved, without migrating it. */
+export const savedHostBlock = (configPath: string): Record<string, unknown> => {
+  const hosts = readConfig(configPath).hosts
+  return isRecord(hosts) && isRecord(hosts[HOST]) ? hosts[HOST] : {}
+}
+
+/** Settings a user can change in hosts.opencode (besides signing in). */
+export const HOST_FIELDS = ["peerName", "workspace", "aiPeer", "baseUrl", "apiKey", "dashboardUrl"] as const
+export type HostField = (typeof HOST_FIELDS)[number]
+export type HostPatch = Partial<HostConfig> & { dashboardUrl?: string }
+
+/** A hosts.opencode patch for one field. Blank removes the key; a new server drops the old one's `dashboardUrl`. */
+export const hostFieldPatch = (field: HostField, raw: string, saved: Record<string, unknown> = {}): HostPatch => {
   const value = raw.trim()
   if (field === "baseUrl") {
     const url = value ? normalizeBaseUrl(value) : ""
-    return { baseUrl: url && url !== DEFAULT_BASE_URL ? url : undefined }
+    const next = url && url !== DEFAULT_BASE_URL ? url : undefined
+    const previous = typeof saved.baseUrl === "string" && saved.baseUrl ? normalizeBaseUrl(saved.baseUrl) : undefined
+    return { baseUrl: next, ...(next !== previous ? { dashboardUrl: undefined } : {}) }
   }
   return { [field]: value || undefined }
 }

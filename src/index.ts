@@ -23,7 +23,9 @@ import {
   legacyEnvNotices,
   readConfig,
   resolveConfigPath,
+  savedHostBlock,
   sessionScopes,
+  sessionUrl,
   LEGACY,
   timestampToIso,
   userHomeDir,
@@ -651,6 +653,7 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
         ? {
             openCodeSessionId: sessionID,
             honchoSessionId: honchoSessionId(sessionID),
+            url: sessionUrl(s, honchoSessionId(sessionID)),
             scopes: runtime?.scopes ?? null,
           }
         : null,
@@ -852,7 +855,7 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
           }
           await saveHost(configPath, HOST, {
             ...(apiKey ? { apiKey } : {}),
-            ...(baseUrlArg ? hostFieldPatch("baseUrl", baseUrl) : {}),
+            ...(baseUrlArg ? hostFieldPatch("baseUrl", baseUrl, savedHostBlock(configPath)) : {}),
             ...(peerName ? { peerName } : {}),
           }, LEGACY)
           const status = await runtimeStatus(sessionID)
@@ -991,5 +994,7 @@ export const __testing = {
   renderSessionStart,
   loadSettings,
   legacyEnvNotices,
+  sessionUrl,
+  hostFieldPatch,
 }
 export default HonchoRuntimePlugin

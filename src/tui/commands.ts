@@ -8,7 +8,6 @@ import {
   saveGrant,
   saveHost,
   suggestPeerName,
-  type HostConfig,
 } from "@honcho-ai/harness-plugin-core"
 import { OAUTH_CLIENT_ID, createHonchoClient } from "../honcho-client.js"
 import { executeOpenCodeImport, planOpenCodeImport } from "../import.js"
@@ -19,12 +18,15 @@ import {
   honchoSessionId,
   hostFieldPatch,
   isRecord,
+  savedHostBlock,
+  sessionUrl,
   loadSettings,
   migrateConfig,
   readConfig,
   resolveConfigPath,
   LEGACY,
   type HostField,
+  type HostPatch,
   type Settings,
 } from "../core.js"
 import type { TuiCommandSpec, TuiSession } from "./dialogs.js"
@@ -36,12 +38,6 @@ const currentSettings = async (refresh = false) => {
   const configPath = resolveConfigPath()
   await migrateConfig(configPath)
   return loadSettings(configPath, { refresh })
-}
-
-const hostBlock = (configPath: string): Record<string, unknown> => {
-  const file = readConfig(configPath)
-  const hosts = isRecord(file.hosts) ? file.hosts : {}
-  return isRecord(hosts[HOST]) ? hosts[HOST] : {}
 }
 
 /** The honcho CLI's own browser sign-in, which OpenCode can't use. */
@@ -85,6 +81,11 @@ export const describeAuth = (s: Pick<Settings, "auth" | "baseUrl">) => {
   return minutes > 0 ? `signed in with Honcho (token refreshes in ${minutes}m)` : "signed in with Honcho (token refreshes on next use)"
 }
 
+const sessionLines = (s: Settings, session: string) => {
+  const url = sessionUrl(s, session)
+  return [`Honcho session: ${session}`, ...(url ? [`Open it: ${url}`] : [])]
+}
+
 export const statusMessage = (s: Settings, live: { openCodeSessionId?: string } = {}) =>
   [
     `Configured: ${s.configured ? "yes" : "no"}`,
@@ -93,7 +94,7 @@ export const statusMessage = (s: Settings, live: { openCodeSessionId?: string } 
     `Workspace: ${s.workspace}${s.legacyEnv.some((n) => n.startsWith("HONCHO_WORKSPACE_ID=")) ? " (from HONCHO_WORKSPACE_ID; the new name is HONCHO_WORKSPACE)" : ""}`,
     `Peer name: ${s.peerName}`,
     `AI peer: ${s.aiPeer}`,
-    ...(live.openCodeSessionId ? [`Honcho session: ${honchoSessionId(live.openCodeSessionId)}`] : []),
+    ...(live.openCodeSessionId ? sessionLines(s, honchoSessionId(live.openCodeSessionId)) : []),
     `Config: hosts.${HOST} in ${s.configPath}`,
     "",
     s.configured ? "Honcho is ready for OpenCode." : "Run /honcho:setup or /honcho:login to finish configuration.",
@@ -103,7 +104,7 @@ export const statusMessage = (s: Settings, live: { openCodeSessionId?: string } 
 
 /** What is saved in hosts.opencode, with secrets masked. */
 export const settingsMessage = (configPath: string) => {
-  const block = hostBlock(configPath)
+  const block = savedHostBlock(configPath)
   const oauth = isRecord(block.oauth) ? block.oauth : null
   const show = (key: string) => (typeof block[key] === "string" && block[key] ? String(block[key]) : "(default)")
   return [
@@ -114,6 +115,7 @@ export const settingsMessage = (configPath: string) => {
     `workspace: ${show("workspace")}`,
     `aiPeer: ${show("aiPeer")}`,
     `baseUrl: ${typeof block.baseUrl === "string" && block.baseUrl ? block.baseUrl : `(Honcho Cloud, ${DEFAULT_BASE_URL})`}`,
+    `dashboardUrl: ${show("dashboardUrl")}`,
   ].join("\n")
 }
 
@@ -202,7 +204,7 @@ export const runSetup = async (session: TuiSession) => {
 
   const configPath = resolveConfigPath()
   await migrateConfig(configPath)
-  const patch: Partial<HostConfig> = {}
+  const patch: HostPatch = {}
   if (mode === "local") {
     const entered = await session.dialogs.prompt({
       title: "Honcho API base URL",
@@ -216,10 +218,10 @@ export const runSetup = async (session: TuiSession) => {
       placeholder: "Leave blank if your server runs without auth",
     })
     if (apiKey === undefined) return
-    patch.baseUrl = baseUrl === DEFAULT_BASE_URL ? undefined : baseUrl
+    Object.assign(patch, hostFieldPatch("baseUrl", baseUrl, savedHostBlock(configPath)))
     if (apiKey.trim()) patch.apiKey = apiKey.trim()
   } else {
-    patch.baseUrl = undefined
+    Object.assign(patch, hostFieldPatch("baseUrl", "", savedHostBlock(configPath)))
     if (mode === "cloud") {
       const apiKey = await session.dialogs.prompt({ title: "Honcho API key", placeholder: "hch-..." })
       if (apiKey === undefined) return
@@ -233,7 +235,7 @@ export const runSetup = async (session: TuiSession) => {
   }
 
   // The user's name in Honcho: what other Honcho plugins already use, else $USER.
-  const block = hostBlock(configPath)
+  const block = savedHostBlock(configPath)
   const suggested = typeof block.peerName === "string" && block.peerName ? block.peerName : suggestPeerName(readConfig(configPath))
   const peerName = await session.dialogs.prompt({ title: "Your name in Honcho (peerName)", value: suggested })
   if (peerName === undefined) return
@@ -260,6 +262,12 @@ export const runSettings = async (session: TuiSession) => {
   await session.dialogs.alert({ title: "Honcho Settings", message: settingsMessage(configPath) })
 }
 
+const FIELD_HINTS: Partial<Record<HostField, string>> = {
+  baseUrl: "self-hosted only; blank = Honcho Cloud",
+  apiKey: "blank removes it",
+  dashboardUrl: "self-hosted only: your dashboard's session link, with {workspace} and {session}",
+}
+
 export const runConfig = async (session: TuiSession) => {
   const configPath = resolveConfigPath()
   await migrateConfig(configPath)
@@ -268,16 +276,16 @@ export const runConfig = async (session: TuiSession) => {
     options: HOST_FIELDS.map((value) => ({
       title: value,
       value,
-      description: value === "baseUrl" ? "self-hosted only; blank = Honcho Cloud" : value === "apiKey" ? "blank removes it" : "blank = default",
+      description: FIELD_HINTS[value] ?? "blank = default",
     })),
   })
   if (!field) return
-  const block = hostBlock(configPath)
+  const block = savedHostBlock(configPath)
   const current = field === "apiKey" ? "" : typeof block[field] === "string" ? String(block[field]) : ""
   const value = await session.dialogs.prompt({ title: `${field}:`, value: current })
   if (value === undefined) return
   try {
-    await saveHost(configPath, HOST, hostFieldPatch(field, value), LEGACY)
+    await saveHost(configPath, HOST, hostFieldPatch(field, value, block), LEGACY)
     await session.dialogs.alert({
       title: "Honcho config updated",
       message: [`Saved ${field} to hosts.${HOST} in ${configPath}.`, "Open sessions keep the old value until restarted."].join("\n"),

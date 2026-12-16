@@ -210,3 +210,38 @@ test("the launch toast says why memory is off, and nothing when it is on", async
     else assert.equal(notice, undefined, name)
   }
 })
+
+test("session links: app.honcho.dev on Honcho Cloud, the dashboardUrl template when self-hosted", async () => {
+  const { __testing: core } = await import("../dist/index.js")
+  const local = { baseUrl: "http://127.0.0.1:8000", workspace: "my ws" }
+  assert.equal(
+    core.sessionUrl({ baseUrl: "https://api.honcho.dev", workspace: "my ws" }, "s 1"),
+    "https://app.honcho.dev/explore?workspace=my%20ws&view=sessions&session=s%201",
+  )
+  assert.equal(core.sessionUrl(local, "s1"), null)
+  assert.equal(
+    core.sessionUrl({ ...local, dashboardUrl: "http://localhost:3000/#/messages?ws={workspace}&session={session}" }, "s1"),
+    "http://localhost:3000/#/messages?ws=my%20ws&session=s1",
+  )
+  for (const bad of ["file:///etc/passwd?{session}", "http://user:pw@host/{session}", "http://host/\n{session}", "not a url"]) {
+    assert.equal(core.sessionUrl({ ...local, dashboardUrl: bad }, "s1"), null, bad)
+  }
+  // Moving to another server drops the link to the old one; re-saving the same server keeps it.
+  assert.deepEqual(core.hostFieldPatch("baseUrl", "http://other:8000", { baseUrl: "http://127.0.0.1:8000" }), { baseUrl: "http://other:8000", dashboardUrl: undefined })
+  assert.deepEqual(core.hostFieldPatch("baseUrl", "http://127.0.0.1:8000/", { baseUrl: "http://127.0.0.1:8000" }), { baseUrl: "http://127.0.0.1:8000" })
+})
+
+test("dashboardUrl applies only to the server it was saved with", async () => {
+  const dashboardUrl = "http://localhost:3000/?session={session}"
+  const { core, configPath } = await envFixture({ hosts: { opencode: { schemaVersion: 2, baseUrl: "http://127.0.0.1:8000", dashboardUrl } } })
+  const saved = process.env.HONCHO_BASE_URL
+  try {
+    delete process.env.HONCHO_BASE_URL
+    assert.equal((await core.loadSettings(configPath, { refresh: false })).dashboardUrl, dashboardUrl)
+    process.env.HONCHO_BASE_URL = "http://elsewhere:8000"
+    assert.equal((await core.loadSettings(configPath, { refresh: false })).dashboardUrl, undefined)
+  } finally {
+    if (saved === undefined) delete process.env.HONCHO_BASE_URL
+    else process.env.HONCHO_BASE_URL = saved
+  }
+})
