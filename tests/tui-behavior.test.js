@@ -45,22 +45,6 @@ test("upgrading a 0.2.1 config keeps the peer, workspace and key it was using", 
   assert.deepEqual(await core.migrateConfig(configPath), []) // already migrated
 })
 
-test("sign-in falls back to the honcho-cli OAuth client while opencode-honcho is unknown", async () => {
-  const sent = []
-  const fetch = async (_url, init) => {
-    const clientId = new URLSearchParams(init.body).get("client_id")
-    sent.push(clientId)
-    const body = clientId === "opencode-honcho"
-      ? { error: "invalid_client" }
-      : { device_code: "d", user_code: "ABCD-EFGH", verification_uri: "https://honcho.dev/device", expires_in: 600, interval: 5 }
-    return new Response(JSON.stringify(body), { status: clientId === "opencode-honcho" ? 401 : 200, headers: { "content-type": "application/json" } })
-  }
-  const { clientId, device } = await __testing.startDeviceSignIn({ fetch })
-  assert.deepEqual(sent, ["opencode-honcho", "honcho-cli"])
-  assert.equal(clientId, "honcho-cli")
-  assert.equal(device.userCode, "ABCD-EFGH")
-})
-
 test("a sign-in cancelled while the last token request is in flight saves nothing", async () => {
   const { mkdtemp, readFile } = await import("node:fs/promises")
   const os = await import("node:os")

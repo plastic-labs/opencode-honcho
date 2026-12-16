@@ -9,9 +9,8 @@ import {
   saveHost,
   suggestPeerName,
   type HostConfig,
-  type OAuthTransport,
 } from "@honcho-ai/harness-plugin-core"
-import { CLI_OAUTH_CLIENT_ID, OAUTH_CLIENT_ID, createHonchoClient } from "../honcho-client.js"
+import { OAUTH_CLIENT_ID, createHonchoClient } from "../honcho-client.js"
 import { executeOpenCodeImport, planOpenCodeImport } from "../import.js"
 import {
   HOST,
@@ -92,19 +91,6 @@ export const validateCloudApiKey = (value: string) =>
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-/**
- * Start a device sign-in with this plugin's own OAuth client, or the honcho CLI's while Honcho
- * cloud does not know ours yet. Polling must use the client the code was issued to.
- */
-export const startDeviceSignIn = async (transport: OAuthTransport = {}) => {
-  try {
-    return { clientId: OAUTH_CLIENT_ID, device: await requestDeviceCode({ ...transport, clientId: OAUTH_CLIENT_ID, source: "opencode" }) }
-  } catch (error) {
-    if (!(error instanceof OAuthError) || (error.code !== "invalid_client" && error.code !== "unauthorized_client")) throw error
-    return { clientId: CLI_OAUTH_CLIENT_ID, device: await requestDeviceCode({ ...transport, clientId: CLI_OAUTH_CLIENT_ID, source: "opencode" }) }
-  }
-}
-
 /** Device sign-in to Honcho Cloud; the grant is saved to hosts.opencode.oauth. */
 export const runLogin = async (session: TuiSession, intro: string[] = []) => {
   const configPath = resolveConfigPath()
@@ -116,9 +102,9 @@ export const runLogin = async (session: TuiSession, intro: string[] = []) => {
     })
     return false
   }
-  let signIn: Awaited<ReturnType<typeof startDeviceSignIn>>
+  let device: Awaited<ReturnType<typeof requestDeviceCode>>
   try {
-    signIn = await startDeviceSignIn()
+    device = await requestDeviceCode({ clientId: OAUTH_CLIENT_ID, source: "opencode" })
   } catch (error) {
     await session.dialogs.alert({
       title: "Honcho sign-in",
@@ -126,11 +112,10 @@ export const runLogin = async (session: TuiSession, intro: string[] = []) => {
     })
     return false
   }
-  const { device, clientId } = signIn
   let cancelled = false
   let finished = false
   const polling = pollForToken(device, {
-    clientId,
+    clientId: OAUTH_CLIENT_ID,
     sleep: async (ms) => {
       await delay(ms)
       if (cancelled) throw new OAuthError("access_denied", "Sign-in cancelled.")
