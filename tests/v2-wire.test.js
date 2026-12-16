@@ -218,7 +218,7 @@ describe("OpenCode 2 event scoping", () => {
 })
 
 describe("OpenCode 2 session classification", () => {
-  test("no peer card for a subagent's session, or for one whose lookup failed until it succeeds", async () => {
+  test("a subagent's session gets no peer card and its prompts are labeled; a failed lookup waits for a retry", async () => {
     const home = await mkdtemp(path.join(os.tmpdir(), "honcho-v2-"))
     const configPath = path.join(home, "config.json")
     await writeFile(configPath, JSON.stringify({ hosts: { opencode: { apiKey: "test-key", peerName: "wire" } } }))
@@ -251,12 +251,13 @@ describe("OpenCode 2 session classification", () => {
       const request = (sessionID) => ({ sessionID, agent: "build", model: { providerID: "anthropic", id: "claude" }, system: [], messages: [], options: {}, tools: {} })
       const typed = (sessionID, text) => ({ sessionID, prompt: { text }, metadata: undefined })
 
-      // A subagent's session: no peer card, and its prompt isn't saved as the user's.
+      // A subagent's session: no peer card, and its prompts are saved labeled.
       sessionInfo.set("ses_child", { location: { directory: ctx.location.directory }, parentID: "ses_parent" })
       const child = request("ses_child")
       await context(child)
       expect(child.system).toEqual([])
       await prompt(typed("ses_child", "Search the repo for TODOs and report back."))
+      await prompt(typed("ses_child", "Also check the tests."))
 
       // A failed lookup: nothing injected or saved, and the next hook asks again.
       sessionInfo.set("ses_flaky", new Error("server busy"))
@@ -272,8 +273,19 @@ describe("OpenCode 2 session classification", () => {
       await prompt(typed("ses_flaky", "Now it is a top-level session."))
 
       await cleanup()
-      const savedTexts = requests.filter((r) => r.pathname.endsWith("/messages")).flatMap((r) => r.body.messages.map((m) => m.content))
-      expect(savedTexts).toEqual(["Now it is a top-level session."])
+      const messages = requests.filter((r) => r.pathname.endsWith("/messages")).flatMap((r) => r.body.messages)
+      expect(messages.map((m) => m.content)).toEqual([
+        "Search the repo for TODOs and report back.",
+        "Also check the tests.",
+        "Now it is a top-level session.",
+      ])
+      expect(messages.map((m) => m.metadata)).toMatchObject([
+        { subagent: true, parent_session_id: "ses_parent", handoff: true },
+        { subagent: true, parent_session_id: "ses_parent" },
+        { source: "opencode" },
+      ])
+      expect(messages[1].metadata.handoff).toBeUndefined()
+      expect(messages[2].metadata.subagent).toBeUndefined()
     } finally {
       globalThis.fetch = realFetch
       console.error = realError

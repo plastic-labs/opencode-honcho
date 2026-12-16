@@ -13,7 +13,7 @@ import {
   PEER_CONFIG,
   SCOPES_DENIED_NOTICE,
   chunkContent,
-  honchoSessionId,
+  honchoSessionFor,
   hostFieldPatch,
   isRecord,
   isScopeDenied,
@@ -21,9 +21,12 @@ import {
   loadSettings,
   migrateConfig,
   legacyEnvNotices,
+  projectNotices,
   readConfig,
   resolveConfigPath,
+  savedHostBlock,
   sessionScopes,
+  sessionUrl,
   LEGACY,
   timestampToIso,
   userHomeDir,
@@ -256,6 +259,8 @@ type SessionRuntime = {
   session: Awaited<ReturnType<Honcho["session"]>>
   /** Scopes attached when this process created the Honcho session; null when it already existed. */
   scopes: string[] | null
+  /** The Honcho session had no messages when this process opened it. */
+  isNew: boolean
 }
 
 /**
@@ -276,15 +281,26 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
   }
 
   // Once per plugin instance: move an older config's settings into hosts.opencode.
-  const migrated = migrateConfig(configPath).then(async (changed) => {
+  const migrated = migrateConfig(configPath).then(async ({ changed, notices }) => {
     if (changed.length) await log("info", `Moved Honcho settings into hosts.${HOST} in ${configPath}.`, { changed })
+    for (const notice of notices) await log("warn", notice)
   })
+
+  // OpenCode session → its directory, when OpenCode told us.
+  const sessionDirectories = new Map<string, string>()
+  const directoryOf = (sessionID?: string) => (sessionID && sessionDirectories.get(sessionID)) || host.directory
 
   let reportedConfig = false
   let reportedReauth = false
-  const settings = async () => {
+  const reportedProjects = new Set<string>()
+  /** Settings for a session's directory, so its project's `.honcho/config.json` applies. */
+  const settings = async (sessionID?: string) => {
     await migrated
-    const current = await loadSettings(configPath)
+    const current = await loadSettings(configPath, { cwd: directoryOf(sessionID) })
+    if (current.project && !reportedProjects.has(current.project.path)) {
+      reportedProjects.add(current.project.path)
+      for (const notice of projectNotices(current)) await log("warn", notice)
+    }
     if (!reportedConfig) {
       reportedConfig = true
       for (const warning of current.warnings) await log("warn", `${warning} Run \`honcho doctor\` to fix it.`)
@@ -326,27 +342,30 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
 
   // ---- sessions ----
 
-  // OpenCode session → its directory, when OpenCode told us.
-  const sessionDirectories = new Map<string, string>()
-  // Subagent sessions: their "user" turns are the parent agent's task prompts, so nothing is captured or injected.
-  const childSessions = new Set<string>()
+  // Subagent session → its parent. Its prompts are the parent agent's, saved labeled; it gets no peer card.
+  const parentSessions = new Map<string, string>()
+  const promptedSessions = new Set<string>()
+  // Sessions this process saw created: a child's first prompt here is its handoff, even into a shared session.
+  const createdSessions = new Set<string>()
   const commandPrompts = new Map<string, number>()
   const runtimes = new Map<string, Promise<SessionRuntime>>()
-  // The key can't add sessions to scopes (it isn't workspace-level): later sessions skip them.
-  let scopesDenied = false
+  // Keys that can't add sessions to scopes (not workspace-level), by server: their later sessions skip scopes.
+  const scopesDenied = new Set<string>()
   const injections = new Map<string, Promise<string | null>>()
 
-  const runtimeKey = (s: Settings, sessionID: string) => [s.baseUrl, s.workspace, s.peerName, s.aiPeer, sessionID].join("\u0000")
+  const runtimeKey = (s: Settings, sessionID: string) =>
+    [s.baseUrl, s.workspace, s.peerName, s.aiPeer, honchoSessionFor(s, sessionID), sessionID].join("\u0000")
 
   const openSession = async (s: Settings, sessionID: string): Promise<SessionRuntime> => {
     const honcho = createHonchoClient({ apiKey: s.token, baseUrl: s.baseUrl, workspaceId: s.workspace, ...telemetryFor(sessionID) })
-    const id = honchoSessionId(sessionID)
+    const id = honchoSessionFor(s, sessionID)
+    const credential = [s.baseUrl, s.token].join("\u0000")
     // Scopes attach once, when the Honcho session is first created and still empty; attaching
     // them to a session that has messages queues a backfill. Honcho is asked rather than trusting
     // OpenCode's session.created, which a resumed session never sends and `opencode run` can miss.
     const existing = await honcho.sessions({ filters: { id }, size: 1 })
     let scopes =
-      existing.items.length || scopesDenied ? null : await sessionScopes(sessionDirectories.get(sessionID) ?? host.directory)
+      existing.items.length || scopesDenied.has(credential) ? null : await sessionScopes(s.scopeDir ?? directoryOf(sessionID))
     const peers: [string, typeof PEER_CONFIG][] = [
       [s.peerName, { ...PEER_CONFIG }],
       [s.aiPeer, { ...PEER_CONFIG }],
@@ -358,13 +377,13 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
       // Only a workspace-level key may add a session to scopes; save the session without them.
       if (!scopes?.length || !isScopeDenied(error)) throw error
       scopes = null
-      if (!scopesDenied) {
-        scopesDenied = true
+      if (!scopesDenied.has(credential)) {
+        scopesDenied.add(credential)
         await log("warn", SCOPES_DENIED_NOTICE)
       }
       session = await honcho.session(id, { peers })
     }
-    return { honcho, session, scopes }
+    return { honcho, session, scopes, isNew: !existing.items.length }
   }
 
   const runtimeFor = (s: Settings, sessionID: string) => {
@@ -385,10 +404,11 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
     sessionID: string,
     action: (runtime: SessionRuntime, s: Settings) => Promise<T>,
     fallback: T,
+    { saving = false } = {},
   ): Promise<T> => {
-    if (!sessionID || childSessions.has(sessionID)) return fallback
-    const s = await settings()
-    if (!s.configured) return fallback
+    if (!sessionID) return fallback
+    const s = await settings(sessionID)
+    if (!s.configured || !s.enabled || (saving && !s.saveMessages)) return fallback
     try {
       const runtime = await runtimeFor(s, sessionID)
       refreshClient(runtime.honcho, s.token, telemetryFor(sessionID))
@@ -413,15 +433,12 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
     return messages.length
   }
 
-  /** What OpenCode says about a session: subagent sessions are skipped, others remember their directory. */
+  /** What OpenCode says about a session: its directory, and its parent if it is a subagent's. */
   const noteSession = (sessionID: string, directory?: string | null, parentID?: string | null) => {
     if (!sessionID) return false
-    if (parentID) {
-      childSessions.add(sessionID)
-      return false
-    }
+    if (parentID) parentSessions.set(sessionID, parentID)
     if (directory) sessionDirectories.set(sessionID, directory)
-    return !childSessions.has(sessionID)
+    return true
   }
 
   /** A new OpenCode session: open its Honcho session now, while it is empty, with the repo and host scopes. */
@@ -429,8 +446,9 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
     // Best effort, never blocks, attempted even when Honcho is not configured.
     void ensureHonchoSkillInstalled()
     if (!noteSession(sessionID, directory, parentID)) return
-    const s = await settings()
-    if (!s.configured) return
+    createdSessions.add(sessionID)
+    const s = await settings(sessionID)
+    if (!s.configured || !s.enabled) return
     try {
       const runtime = await runtimeFor(s, sessionID)
       await log("info", "Honcho session opened.", {
@@ -446,7 +464,9 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
 
   const forgetSession = (sessionID: string) => {
     sessionDirectories.delete(sessionID)
-    childSessions.delete(sessionID)
+    parentSessions.delete(sessionID)
+    promptedSessions.delete(sessionID)
+    createdSessions.delete(sessionID)
     commandPrompts.delete(sessionID)
     injections.delete(sessionID)
     models.delete(sessionID)
@@ -466,7 +486,16 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
 
   // ---- capture ----
 
-  /** Save a user turn. Slash commands, their expansions and subagent prompts are skipped. */
+  /** Labels for a subagent's prompt, with claude-honcho's and codex-honcho's keys; `handoff` marks its first. */
+  const agentLabels = (sessionID: string, runtime: SessionRuntime) => {
+    const parent = parentSessions.get(sessionID)
+    if (!parent) return {}
+    const handoff = (createdSessions.has(sessionID) || runtime.isNew) && !promptedSessions.has(sessionID)
+    promptedSessions.add(sessionID)
+    return { subagent: true, parent_session_id: parent, ...(handoff ? { handoff: true } : {}) }
+  }
+
+  /** Save a user turn. Slash commands and their expansions are skipped; a subagent's prompts are labeled. */
   const captureUserPrompt = async (
     sessionID: string,
     text: string,
@@ -475,7 +504,7 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
     messageId?: string,
   ) => {
     const message = text.trim()
-    if (!message || childSessions.has(sessionID)) return false
+    if (!message) return false
     const commandAt = commandPrompts.get(sessionID)
     if (commandAt !== undefined) {
       commandPrompts.delete(sessionID)
@@ -492,12 +521,13 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
       sessionID,
       async (runtime, s) => {
         // The OpenCode message id lets /honcho:import skip what live capture already saved.
-        const metadata = { source: "opencode", event: source, ...(messageId ? { messageId } : {}) }
+        const metadata = { source: "opencode", event: source, ...(messageId ? { messageId } : {}), ...agentLabels(sessionID, runtime) }
         const count = await addMessages(runtime, s.peerName, message, metadata, createdAt)
         await log("debug", "Honcho saved the user message.", { sessionId: sessionID, parts: count })
         return true
       },
       false,
+      { saving: true },
     )
   }
 
@@ -520,6 +550,7 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
           return true
         },
         false,
+        { saving: true },
       )
       let ids = capturedAssistant.get(sessionID)
       if (!ids) capturedAssistant.set(sessionID, (ids = new Set()))
@@ -537,10 +568,6 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
   const captureAssistantEvent = async (payload: Record<string, unknown>) => {
     const update = extractCompletedAssistantMessage(payload, assistantParts)
     if (!update) return false
-    if (childSessions.has(update.sessionID)) {
-      assistantParts.delete(update.messageId)
-      return false
-    }
     return saveAssistantMessage(update.sessionID, update.messageId, update.text, update.createdAt, "event.message.updated")
   }
 
@@ -562,7 +589,7 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
       .map(([, value]) => value)
       .join("\n")
       .trim()
-    if (!text || childSessions.has(sessionID)) {
+    if (!text) {
       assistantParts.delete(messageId)
       return false
     }
@@ -577,8 +604,8 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
   // ---- injection ----
 
   const buildSessionStart = async (sessionID: string) => {
-    const s = await settings()
-    if (!s.configured) {
+    const s = await settings(sessionID)
+    if (!s.configured || !s.enabled) {
       injections.delete(sessionID)
       return null
     }
@@ -587,7 +614,7 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
     try {
       const runtime = await runtimeFor(s, sessionID)
       refreshClient(runtime.honcho, s.token, telemetryFor(sessionID))
-      scopes = runtime.scopes ?? (await sessionScopes(sessionDirectories.get(sessionID) ?? host.directory))
+      scopes = runtime.scopes ?? (await sessionScopes(s.scopeDir ?? directoryOf(sessionID)))
       const userPeer = await runtime.honcho.peer(s.peerName)
       // null: the request failed or timed out. A user with no card yet gets [].
       peerCard = await withTimeout(userPeer.getCard().then((card) => card ?? []), CARD_TIMEOUT_MS)
@@ -611,7 +638,7 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
    * and re-sent unchanged on every request so the prompt prefix stays stable.
    */
   const sessionStartBlock = (sessionID: string) => {
-    if (!sessionID || childSessions.has(sessionID)) return Promise.resolve(null)
+    if (!sessionID || parentSessions.has(sessionID)) return Promise.resolve(null)
     let pending = injections.get(sessionID)
     if (!pending) {
       pending = buildSessionStart(sessionID)
@@ -624,7 +651,7 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
 
   const runtimeStatus = async (sessionID?: string) => {
     await migrated
-    const s = await loadSettings(configPath, { refresh: false })
+    const s = await loadSettings(configPath, { refresh: false, cwd: directoryOf(sessionID) })
     const runtime = sessionID ? await runtimes.get(runtimeKey(s, sessionID))?.catch(() => null) : null
     const shadowed = Object.entries(ENV_SHADOWS)
       .filter(([, envVar]) => process.env[envVar])
@@ -650,7 +677,9 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
       session: sessionID
         ? {
             openCodeSessionId: sessionID,
-            honchoSessionId: honchoSessionId(sessionID),
+            honchoSessionId: honchoSessionFor(s, sessionID),
+            ...(s.sharedSession ? { shared: true } : {}),
+            url: sessionUrl(s, honchoSessionFor(s, sessionID)),
             scopes: runtime?.scopes ?? null,
           }
         : null,
@@ -658,8 +687,16 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
         user: { id: s.peerName, observe_me: PEER_CONFIG.observeMe, observe_others: PEER_CONFIG.observeOthers },
         ai: { id: s.aiPeer, observe_me: PEER_CONFIG.observeMe, observe_others: PEER_CONFIG.observeOthers },
       },
+      project: s.project
+        ? { config: s.project.path, sets: s.project.sets, enabled: s.enabled, saveMessages: s.saveMessages }
+        : null,
       telemetry: telemetryIdentity(telemetryFor(sessionID)),
-      warnings: [...s.warnings.map((warning) => `${warning} Run \`honcho doctor\` to fix it.`), ...shadowed, ...s.legacyEnv],
+      warnings: [
+        ...s.warnings.map((warning) => `${warning} Run \`honcho doctor\` to fix it.`),
+        ...shadowed,
+        ...s.legacyEnv,
+        ...projectNotices(s),
+      ],
     }
   }
 
@@ -679,6 +716,9 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
   }
 
   const NOT_CONFIGURED = "Honcho isn't configured for OpenCode. Run /honcho:setup (or /honcho:login) to connect it, then try again."
+  /** Why a tool can't reach Honcho in this session. */
+  const unavailable = (s: Settings) =>
+    s.enabled ? NOT_CONFIGURED : `Honcho is off for this project: ${s.project?.path} sets enabled to false.`
 
   const toolSpecs: HonchoToolSpec[] = [
     {
@@ -705,8 +745,8 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
       async execute(args, sessionID) {
         const query = typeof args.query === "string" ? args.query.trim() : ""
         if (!query) return "Error: query is required."
-        const s = await settings()
-        if (!s.configured) return NOT_CONFIGURED
+        const s = await settings(sessionID)
+        if (!s.configured || !s.enabled) return unavailable(s)
         const scope = parseScope(args.scope)
         const reasoningLevel: ReasoningLevel = REASONING_LEVELS.includes(args.reasoning_level as ReasoningLevel)
           ? (args.reasoning_level as ReasoningLevel)
@@ -760,7 +800,7 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
           },
           null,
         )
-        return JSON.stringify(result ?? { ok: false, error: NOT_CONFIGURED }, null, 2)
+        return JSON.stringify(result ?? { ok: false, error: unavailable(await settings(sessionID)) }, null, 2)
       },
     },
     {
@@ -780,7 +820,7 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
           },
           null,
         )
-        return saved === null ? `Error: could not save the conclusion. ${NOT_CONFIGURED}` : `Saved conclusion: ${saved}`
+        return saved === null ? `Error: could not save the conclusion. ${unavailable(await settings(sessionID))}` : `Saved conclusion: ${saved}`
       },
     },
     {
@@ -820,6 +860,12 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
               : `field must be one of ${SETTABLE_FIELDS.join(", ")}`
           return JSON.stringify({ ok: false, error }, null, 2)
         }
+        // The plugin never writes a project file, and the global value wouldn't apply here while it sets the field.
+        const project = (await loadSettings(configPath, { refresh: false, cwd: directoryOf(sessionID) })).project
+        if (project?.sets.includes(field)) {
+          const error = `${field} is set by this project's ${project.path}. Edit that file to change it here; the plugin does not write it.`
+          return JSON.stringify({ ok: false, field, error }, null, 2)
+        }
         try {
           await migrated
           await saveHost(configPath, HOST, hostFieldPatch(field, String(args.value ?? "")), LEGACY)
@@ -852,7 +898,7 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
           }
           await saveHost(configPath, HOST, {
             ...(apiKey ? { apiKey } : {}),
-            ...(baseUrlArg ? hostFieldPatch("baseUrl", baseUrl) : {}),
+            ...(baseUrlArg ? hostFieldPatch("baseUrl", baseUrl, savedHostBlock(configPath)) : {}),
             ...(peerName ? { peerName } : {}),
           }, LEGACY)
           const status = await runtimeStatus(sessionID)
@@ -991,5 +1037,9 @@ export const __testing = {
   renderSessionStart,
   loadSettings,
   legacyEnvNotices,
+  sessionUrl,
+  hostFieldPatch,
+  honchoSessionFor,
+  projectNotices,
 }
 export default HonchoRuntimePlugin

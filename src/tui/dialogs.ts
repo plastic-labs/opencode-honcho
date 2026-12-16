@@ -20,6 +20,8 @@ export type Dialogs = {
 
 export type LiveStatus = {
   openCodeSessionId?: string
+  /** The open session's directory, else the TUI's: it picks the project's `.honcho/config.json`. */
+  directory?: string
 }
 
 export type TuiSession = {

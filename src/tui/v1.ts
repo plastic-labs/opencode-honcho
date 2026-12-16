@@ -1,6 +1,6 @@
 import type { TuiPlugin, TuiPluginApi } from "@opencode-ai/plugin/tui"
 import { transcriptSourceFromV1Client } from "../import.js"
-import { COMMANDS, runGuarded } from "./commands.js"
+import { COMMANDS, notifyAtLaunch, runGuarded } from "./commands.js"
 import type { Dialogs, TuiSession } from "./dialogs.js"
 
 const settle = <T>(resolve: (value: T) => void) => {
@@ -95,12 +95,14 @@ export const dialogsFromV1 = (api: TuiPluginApi): Dialogs => ({
     }),
 })
 
-export const deriveLiveStatus = (api: TuiPluginApi) => ({
-  openCodeSessionId:
+export const deriveLiveStatus = (api: TuiPluginApi) => {
+  const openCodeSessionId =
     api.route?.current?.name === "session" && typeof api.route.current.params?.sessionID === "string"
       ? api.route.current.params.sessionID
-      : undefined,
-})
+      : undefined
+  const directory = (openCodeSessionId ? api.state?.session?.get?.(openCodeSessionId)?.directory : undefined) ?? api.state?.path?.directory
+  return { openCodeSessionId, ...(directory ? { directory } : {}) }
+}
 
 export const sessionFromV1 = (api: TuiPluginApi): TuiSession => ({
   dialogs: dialogsFromV1(api),
@@ -122,4 +124,8 @@ export const buildCommands = (api: TuiPluginApi) =>
 
 export const tui: TuiPlugin = async (api) => {
   api.command?.register(() => buildCommands(api))
+  void notifyAtLaunch(
+    (message) => api.ui?.toast?.({ variant: "warning", title: "Honcho", message, duration: 10_000 }),
+    api.state?.path?.directory,
+  )
 }

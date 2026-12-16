@@ -35,30 +35,14 @@ test("upgrading a 0.2.1 config keeps the peer, workspace and key it was using", 
   const before = { apiKey: "k", peerName: "Sam", workspace: "other", hosts: { opencode: { workspace: "W", sessionStrategy: "per-directory" } } }
   await writeFile(configPath, JSON.stringify(before))
 
-  assert.ok((await core.migrateConfig(configPath)).length)
+  assert.ok((await core.migrateConfig(configPath)).changed.length)
   const after = JSON.parse(await readFile(configPath, "utf-8"))
   assert.equal(after.hosts.opencode.peerName, "user-sam")
-  assert.equal(after.hosts.opencode.workspace, "w")
+  assert.equal(after.hosts.opencode.workspace, "w") // what 0.2.1 sent, so memory stays put (#64)
   assert.equal(after.hosts.opencode.apiKey, "k")
   assert.equal(after.hosts.opencode.sessionStrategy, undefined)
   assert.equal(after.peerName, "Sam") // top level untouched
-  assert.deepEqual(await core.migrateConfig(configPath), []) // already migrated
-})
-
-test("sign-in falls back to the honcho-cli OAuth client while opencode-honcho is unknown", async () => {
-  const sent = []
-  const fetch = async (_url, init) => {
-    const clientId = new URLSearchParams(init.body).get("client_id")
-    sent.push(clientId)
-    const body = clientId === "opencode-honcho"
-      ? { error: "invalid_client" }
-      : { device_code: "d", user_code: "ABCD-EFGH", verification_uri: "https://honcho.dev/device", expires_in: 600, interval: 5 }
-    return new Response(JSON.stringify(body), { status: clientId === "opencode-honcho" ? 401 : 200, headers: { "content-type": "application/json" } })
-  }
-  const { clientId, device } = await __testing.startDeviceSignIn({ fetch })
-  assert.deepEqual(sent, ["opencode-honcho", "honcho-cli"])
-  assert.equal(clientId, "honcho-cli")
-  assert.equal(device.userCode, "ABCD-EFGH")
+  assert.deepEqual(await core.migrateConfig(configPath), { changed: [], notices: [] }) // already migrated
 })
 
 test("a sign-in cancelled while the last token request is in flight saves nothing", async () => {
@@ -161,6 +145,48 @@ test("HONCHO_WORKSPACE_ID is a runtime alias with 0.2.1's precedence, and nothin
   }
 })
 
+// #64: 0.2.1 lowercased the workspace; this version keeps it as written.
+test("the workspace keeps its case from the file and from HONCHO_WORKSPACE", async () => {
+  const { core, configPath } = await envFixture({ hosts: { opencode: { apiKey: "k", workspace: "HomeOpencode", schemaVersion: 2 } } })
+  await withEnv({}, async () => {
+    await core.migrateConfig(configPath)
+    assert.equal((await core.loadSettings(configPath, { refresh: false })).workspace, "HomeOpencode")
+  })
+  await withEnv({ HONCHO_WORKSPACE: "TeamMemory" }, async () => {
+    assert.equal((await core.loadSettings(configPath, { refresh: false })).workspace, "TeamMemory")
+  })
+})
+
+test("upgrading a 0.2.1 config with a capitalised workspace and aiPeer keeps the memory where it is, and says so", async () => {
+  const { readFile } = await import("node:fs/promises")
+  const { core, configPath } = await envFixture({ apiKey: "k", hosts: { opencode: { workspace: "HomeOpencode", aiPeer: "Open Code" } } })
+  await withEnv({}, async () => {
+    const { notices } = await core.migrateConfig(configPath)
+    const block = JSON.parse(await readFile(configPath, "utf-8")).hosts.opencode
+    assert.equal(block.workspace, "homeopencode")
+    assert.equal(block.aiPeer, "open-code")
+    assert.deepEqual(notices, [
+      'opencode-honcho 0.2.1 used workspace "HomeOpencode" as "homeopencode", so hosts.opencode now says "homeopencode" and your memory stays where it is. To use "HomeOpencode" instead, set workspace to it; it won\'t have what was saved under "homeopencode".',
+      'opencode-honcho 0.2.1 used aiPeer "Open-Code" as "open-code", so hosts.opencode now says "open-code" and your memory stays where it is. To use "Open-Code" instead, set aiPeer to it; it won\'t have what was saved under "open-code".',
+    ])
+    assert.deepEqual(await core.migrateConfig(configPath), { changed: [], notices: [] }) // said once
+  })
+
+  // Nothing to say for a lowercase name (sent as written all along) or a block written for this version,
+  // which keeps its capitals.
+  const cases = [
+    [{ apiKey: "k", workspace: "home-opencode" }, "home-opencode"],
+    [{ apiKey: "k", peerName: "sam", workspace: "HomeOpencode" }, "HomeOpencode"],
+  ]
+  for (const [block, workspace] of cases) {
+    const other = await envFixture({ hosts: { opencode: block } })
+    await withEnv({}, async () => {
+      assert.deepEqual((await other.core.migrateConfig(other.configPath)).notices, [], workspace)
+      assert.equal((await other.core.loadSettings(other.configPath, { refresh: false })).workspace, workspace)
+    })
+  }
+})
+
 test("status and log name the old variable while it supplies the workspace", async () => {
   const { core, configPath } = await envFixture(FILE)
   await withEnv({ HONCHO_WORKSPACE_ID: "client-acme" }, async () => {
@@ -199,4 +225,65 @@ test("a hosts.opencode block written as the README shows, with no schemaVersion,
   const s = await core.loadSettings(configPath, { refresh: false })
   assert.equal(s.peerName, "sam")
   assert.equal(s.baseUrl, "http://127.0.0.1:8000")
+})
+
+test("the launch toast says why memory is off, and nothing when it is on", async () => {
+  const { mkdtemp, writeFile } = await import("node:fs/promises")
+  const os = await import("node:os")
+  const path = await import("node:path")
+  const dir = await mkdtemp(path.join(os.tmpdir(), "honcho-launch-"))
+  const empty = path.join(dir, "empty.json")
+  const cli = path.join(dir, "cli.json")
+  await writeFile(empty, "{}")
+  await writeFile(cli, JSON.stringify({ hosts: { "honcho-cli": { oauth: { accessToken: "t" } } } }))
+  const base = { configPath: empty, peerName: "sam", aiPeer: "opencode", baseUrl: "https://api.honcho.dev", configured: true, auth: { source: "apiKey" } }
+  const cases = [
+    ["signed in", base, undefined],
+    ["sign-in refreshes later", { ...base, auth: { source: "oauth", expired: true, error: "network" } }, undefined],
+    ["sign-in rejected", { ...base, auth: { source: "oauth", reauthRequired: true } }, /sign-in has expired/],
+    ["sign-in expired, no refresh", { ...base, auth: { source: "oauth", expired: true } }, /sign-in has expired/],
+    ["no credential", { ...base, configured: false, auth: null }, /memory is off for OpenCode/],
+    ["only the CLI signed in", { ...base, configPath: cli, configured: false, auth: null }, /OpenCode needs its own sign-in/],
+    ["same peer twice", { ...base, configured: false, aiPeer: "sam" }, /peerName and aiPeer are both "sam"/],
+  ]
+  for (const [name, s, expected] of cases) {
+    const notice = __testing.launchNotice(s)
+    if (expected) assert.match(notice ?? "", expected, name)
+    else assert.equal(notice, undefined, name)
+  }
+})
+
+test("session links: app.honcho.dev on Honcho Cloud, the dashboardUrl template when self-hosted", async () => {
+  const { __testing: core } = await import("../dist/index.js")
+  const local = { baseUrl: "http://127.0.0.1:8000", workspace: "my ws" }
+  assert.equal(
+    core.sessionUrl({ baseUrl: "https://api.honcho.dev", workspace: "my ws" }, "s 1"),
+    "https://app.honcho.dev/explore?workspace=my%20ws&view=sessions&session=s%201",
+  )
+  assert.equal(core.sessionUrl(local, "s1"), null)
+  assert.equal(
+    core.sessionUrl({ ...local, dashboardUrl: "http://localhost:3000/#/messages?ws={workspace}&session={session}" }, "s1"),
+    "http://localhost:3000/#/messages?ws=my%20ws&session=s1",
+  )
+  for (const bad of ["file:///etc/passwd?{session}", "http://user:pw@host/{session}", "http://host/\n{session}", "not a url"]) {
+    assert.equal(core.sessionUrl({ ...local, dashboardUrl: bad }, "s1"), null, bad)
+  }
+  // Moving to another server drops the link to the old one; re-saving the same server keeps it.
+  assert.deepEqual(core.hostFieldPatch("baseUrl", "http://other:8000", { baseUrl: "http://127.0.0.1:8000" }), { baseUrl: "http://other:8000", dashboardUrl: undefined })
+  assert.deepEqual(core.hostFieldPatch("baseUrl", "http://127.0.0.1:8000/", { baseUrl: "http://127.0.0.1:8000" }), { baseUrl: "http://127.0.0.1:8000" })
+})
+
+test("dashboardUrl applies only to the server it was saved with", async () => {
+  const dashboardUrl = "http://localhost:3000/?session={session}"
+  const { core, configPath } = await envFixture({ hosts: { opencode: { schemaVersion: 2, baseUrl: "http://127.0.0.1:8000", dashboardUrl } } })
+  const saved = process.env.HONCHO_BASE_URL
+  try {
+    delete process.env.HONCHO_BASE_URL
+    assert.equal((await core.loadSettings(configPath, { refresh: false })).dashboardUrl, dashboardUrl)
+    process.env.HONCHO_BASE_URL = "http://elsewhere:8000"
+    assert.equal((await core.loadSettings(configPath, { refresh: false })).dashboardUrl, undefined)
+  } finally {
+    if (saved === undefined) delete process.env.HONCHO_BASE_URL
+    else process.env.HONCHO_BASE_URL = saved
+  }
 })

@@ -31,6 +31,8 @@ export type TranscriptSession = {
   title: string
   directory: string
   timeUpdated: number
+  /** Set for a subagent's session. */
+  parentID?: string
 }
 
 /** Where transcripts come from. One adapter per OpenCode generation. */
@@ -48,16 +50,34 @@ export type ImportMessage = {
   createdAt?: string
 }
 
+/** Where a transcript goes, from its project's settings. */
+export type ImportTarget = {
+  honcho: Honcho
+  workspaceId: string
+  userPeerId: string
+  agentPeerId: string
+  /** The Honcho session every chat in the project shares; unset for one per chat. */
+  sharedSession?: string | null
+  /** The directory whose repository names the repo scope; unset for the transcript's own. */
+  scopeDir?: string
+}
+
+/** A transcript's target from its directory: "off" when its project keeps messages out of Honcho, null without a credential. */
+export type ImportRoute = (directory: string) => Promise<ImportTarget | "off" | null>
+
 export type PlannedImportSession = {
   id: string
   title: string
   directory: string
+  workspaceId: string
   honchoSessionKey: string
   timeUpdated: number
+  parentID?: string
   messageCount: number
   alreadyImported: boolean
   skippedReason?: string
   messages: ImportMessage[]
+  target?: ImportTarget
 }
 
 export type ImportPlan = {
@@ -68,7 +88,7 @@ export type ImportPlan = {
   messageCount: number
   skippedCount: number
   alreadyImportedCount: number
-  sessions: Array<Omit<PlannedImportSession, "messages"> & { messages?: ImportMessage[] }>
+  sessions: Array<Omit<PlannedImportSession, "messages" | "target"> & { messages?: ImportMessage[]; target?: ImportTarget }>
 }
 
 export type ImportUploadResult = ImportPlan & {
@@ -88,6 +108,10 @@ export type ImportUploadResult = ImportPlan & {
 type ImportState = {
   imported: Record<string, number>
 }
+
+/** Skip reasons for a transcript whose project keeps messages out, or has no credential. */
+export const PROJECT_OFF = "its project's .honcho/config.json keeps messages out of Honcho"
+export const NO_CREDENTIAL = "no Honcho credential for its project"
 
 const IMPORT_STATE_FILE_NAME = "opencode-import-state.json"
 const IMPORT_SOURCE = "opencode-sdk"
@@ -145,6 +169,8 @@ const extractTextFromParts = (parts: OpenCodePart[]) => {
 const extractImportMessages = (page: OpenCodeMessagePage): ImportMessage[] => {
   const out: ImportMessage[] = []
   for (const { info, parts } of page) {
+    // A compaction summary is OpenCode's recap of the chat, not a reply; live capture skips it too.
+    if (info.role === "assistant" && info.summary === true) continue
     const content = extractTextFromParts(parts)
     if (!content) continue
     out.push({ id: info.id, role: info.role, content, createdAt: timestampToIso(info.time.created) })
@@ -182,7 +208,13 @@ const listOpenCodeSessions = async (
   }
   return sessions
     .sort((left, right) => right.time.updated - left.time.updated)
-    .map((session) => ({ id: session.id, title: session.title, directory: session.directory, timeUpdated: session.time.updated }))
+    .map((session) => ({
+      id: session.id,
+      title: session.title,
+      directory: session.directory,
+      timeUpdated: session.time.updated,
+      ...(session.parentID ? { parentID: session.parentID } : {}),
+    }))
 }
 
 const readSessionTranscript = async (client: OpenCodeClient, sessionID: string): Promise<ImportMessage[]> => {
@@ -228,6 +260,7 @@ export const transcriptSourceFromV2Client = (client: OpenCodeClientV2): Transcri
           title: session.title || session.id,
           directory: session.location.directory,
           timeUpdated: session.time.updated,
+          ...(session.parentID ? { parentID: session.parentID } : {}),
         })
       }
       if (page.data.length < V2_PAGE_SIZE || !page.cursor.next) return sessions
@@ -272,8 +305,11 @@ export type PlanImportOptions = {
   client?: OpenCodeClient
   source?: TranscriptSource
   workspaceId: string
+  /** Sends each transcript where its project's `.honcho/config.json` says; without it, everything goes to `workspaceId`. */
+  route?: ImportRoute
   statePath?: string
   days?: number
+  /** Defaults to true: subagent sessions are imported, their prompts labeled as live capture does. */
   includeSubagents?: boolean
   /** Import sessions the state file marks as already imported, and sessions whose Honcho messages
    *  carry no message id (older versions). Messages Honcho has by id are still never sent twice. */
@@ -289,24 +325,38 @@ export const planOpenCodeImport = async (options: PlanImportOptions): Promise<Im
   if (!source) throw new Error("OpenCode import needs a transcript source")
 
   const state = await loadImportState(statePath)
-  const rows = await source.listSessions(days, options.includeSubagents === true)
+  const rows = await source.listSessions(days, options.includeSubagents !== false)
   const sessions: PlannedImportSession[] = []
 
   for (const row of rows) {
-    const messages = await source.readTranscript(row.id)
-    const alreadyImported = state.imported[importStateKey(options.workspaceId, row.id)] === row.timeUpdated
+    const routed = options.route ? await options.route(row.directory) : undefined
+    const target = routed && routed !== "off" ? routed : undefined
+    const workspaceId = target?.workspaceId ?? options.workspaceId
+    const messages = routed === "off" || routed === null ? [] : await source.readTranscript(row.id)
+    const alreadyImported = state.imported[importStateKey(workspaceId, row.id)] === row.timeUpdated
     const skippedReason =
-      messages.length === 0 ? "no text messages" : alreadyImported && !options.force ? "already imported" : undefined
+      routed === "off"
+        ? PROJECT_OFF
+        : routed === null
+          ? NO_CREDENTIAL
+          : messages.length === 0
+            ? "no text messages"
+            : alreadyImported && !options.force
+              ? "already imported"
+              : undefined
     sessions.push({
       id: row.id,
       title: row.title,
       directory: row.directory,
-      honchoSessionKey: honchoSessionId(row.id),
+      workspaceId,
+      honchoSessionKey: target?.sharedSession || honchoSessionId(row.id),
       timeUpdated: row.timeUpdated,
+      ...(row.parentID ? { parentID: row.parentID } : {}),
       messageCount: messages.length,
       alreadyImported,
       skippedReason,
       messages,
+      ...(target ? { target } : {}),
     })
   }
 
@@ -319,8 +369,8 @@ export const planOpenCodeImport = async (options: PlanImportOptions): Promise<Im
     messageCount: uploadable.reduce((sum, session) => sum + session.messageCount, 0),
     skippedCount: sessions.filter((session) => session.skippedReason && session.skippedReason !== "already imported").length,
     alreadyImportedCount: sessions.filter((session) => session.alreadyImported).length,
-    sessions: sessions.map((session) =>
-      options.includeMessages ? session : { ...session, messages: undefined },
+    sessions: sessions.map(({ target, ...session }) =>
+      options.includeMessages ? { ...session, ...(target ? { target } : {}) } : { ...session, messages: undefined },
     ),
   }
 }
@@ -343,14 +393,16 @@ export type ExecuteImportOptions = PlanImportOptions & {
 /**
  * The OpenCode message ids Honcho already holds for a session, and how many of its messages carry
  * none (saved before message ids were recorded). Live capture and import both store the id.
+ * A shared session also holds other tools' messages, so only OpenCode's own count there.
  */
-const storedMessageIds = async (session: Awaited<ReturnType<Honcho["session"]>>) => {
+const storedMessageIds = async (session: Awaited<ReturnType<Honcho["session"]>>, shared: boolean) => {
   const ids = new Set<string>()
   let withoutId = 0
   for await (const message of await session.messages()) {
-    const id = isRecord(message.metadata) ? message.metadata.messageId : undefined
+    const metadata = isRecord(message.metadata) ? message.metadata : {}
+    const id = metadata.messageId
     if (typeof id === "string" && id) ids.add(id)
-    else withoutId += 1
+    else if (!shared || metadata.source === "opencode" || metadata.source === IMPORT_SOURCE) withoutId += 1
   }
   return { ids, withoutId }
 }
@@ -365,36 +417,42 @@ export const executeOpenCodeImport = async (options: ExecuteImportOptions): Prom
   let alreadyInHoncho = 0
   const unverifiableSessions: string[] = []
   const errors: string[] = []
-  let scopesDenied = false
+  // Clients whose key can't add sessions to scopes: later sessions through them skip scopes.
+  const scopesDenied = new Set<unknown>()
+  // Read once per Honcho session: a project's shared session holds every one of its transcripts.
+  const storedBySession = new Map<string, Awaited<ReturnType<typeof storedMessageIds>>>()
 
   for (const sessionPlan of plan.sessions) {
     if (sessionPlan.skippedReason || !sessionPlan.messages) continue
+    const { honcho, userPeerId, agentPeerId, scopeDir }: Omit<ImportTarget, "workspaceId"> = sessionPlan.target ?? options
     try {
       // Repository and machine scopes, as live capture adds them: only to a session Honcho doesn't
       // have yet, since adding a scope to one that holds messages queues a backfill.
-      const existing = await options.honcho.sessions({ filters: { id: sessionPlan.honchoSessionKey }, size: 1 })
-      const scopes = existing.items.length || scopesDenied ? null : await sessionScopes(sessionPlan.directory)
+      const existing = await honcho.sessions({ filters: { id: sessionPlan.honchoSessionKey }, size: 1 })
+      const scopes = existing.items.length || scopesDenied.has(honcho) ? null : await sessionScopes(scopeDir ?? sessionPlan.directory)
       const peers: [string, typeof PEER_CONFIG][] = [
-        [options.userPeerId, { ...PEER_CONFIG }],
-        [options.agentPeerId, { ...PEER_CONFIG }],
+        [userPeerId, { ...PEER_CONFIG }],
+        [agentPeerId, { ...PEER_CONFIG }],
       ]
       let session
       try {
-        session = await options.honcho.session(sessionPlan.honchoSessionKey, {
+        session = await honcho.session(sessionPlan.honchoSessionKey, {
           peers,
           ...(scopes?.length ? { scopes } : {}),
         })
       } catch (error) {
         // Only a workspace-level key may add a session to scopes; save the session without them.
         if (!scopes?.length || !isScopeDenied(error)) throw error
-        scopesDenied = true
-        session = await options.honcho.session(sessionPlan.honchoSessionKey, { peers })
+        scopesDenied.add(honcho)
+        session = await honcho.session(sessionPlan.honchoSessionKey, { peers })
       }
       // The same session live capture writes to: upload only what Honcho doesn't have yet, matched by
       // OpenCode message id, so a chat captured live, or imported and then continued, isn't doubled.
       let toUpload = sessionPlan.messages
+      const storedKey = `${sessionPlan.workspaceId}\u0000${sessionPlan.honchoSessionKey}`
       if (existing.items.length) {
-        const stored = await storedMessageIds(session)
+        let stored = storedBySession.get(storedKey)
+        if (!stored) storedBySession.set(storedKey, (stored = await storedMessageIds(session, Boolean(sessionPlan.target?.sharedSession))))
         if (stored.withoutId > 0 && !options.force) {
           unverifiableSessions.push(sessionPlan.id)
           continue
@@ -402,10 +460,16 @@ export const executeOpenCodeImport = async (options: ExecuteImportOptions): Prom
         toUpload = sessionPlan.messages.filter((message) => !message.id || !stored.ids.has(message.id))
         alreadyInHoncho += sessionPlan.messages.length - toUpload.length
       }
+      // A subagent's prompts are the parent agent's: labeled as live capture labels them.
+      const handoff = sessionPlan.parentID ? sessionPlan.messages.find((message) => message.role === "user") : undefined
+      const labels = (message: ImportMessage) =>
+        sessionPlan.parentID && message.role === "user"
+          ? { subagent: true, parent_session_id: sessionPlan.parentID, ...(message === handoff ? { handoff: true } : {}) }
+          : {}
       // Long messages are split into [Part i/N] messages, never truncated. Every part carries the id.
       const payload = toUpload.flatMap((message) =>
         chunkContent(message.content).map((content) => ({
-          peerId: message.role === "user" ? options.userPeerId : options.agentPeerId,
+          peerId: message.role === "user" ? userPeerId : agentPeerId,
           content,
           ...(message.createdAt ? { createdAt: message.createdAt } : {}),
           metadata: {
@@ -413,11 +477,13 @@ export const executeOpenCodeImport = async (options: ExecuteImportOptions): Prom
             source: IMPORT_SOURCE,
             openCodeSessionId: sessionPlan.id,
             ...(message.id ? { messageId: message.id } : {}),
+            ...labels(message),
           },
         })),
       )
       await addMessagesBatched(session, payload)
-      state.imported[importStateKey(options.workspaceId, sessionPlan.id)] = sessionPlan.timeUpdated
+      for (const message of toUpload) if (message.id) storedBySession.get(storedKey)?.ids.add(message.id)
+      state.imported[importStateKey(sessionPlan.workspaceId, sessionPlan.id)] = sessionPlan.timeUpdated
       await saveImportState(statePath, state)
       if (toUpload.length) uploadedSessions += 1
       uploadedMessages += toUpload.length
@@ -428,13 +494,13 @@ export const executeOpenCodeImport = async (options: ExecuteImportOptions): Prom
 
   return {
     ...plan,
-    sessions: plan.sessions.map(({ messages: _messages, ...session }) => session),
+    sessions: plan.sessions.map(({ messages: _messages, target: _target, ...session }) => session),
     dryRun: false,
     uploadedSessions,
     uploadedMessages,
     alreadyInHoncho,
     unverifiableSessions,
-    scopesDenied,
+    scopesDenied: scopesDenied.size > 0,
     errors,
   }
 }

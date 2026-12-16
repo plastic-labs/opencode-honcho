@@ -147,3 +147,46 @@ test("a key that can't add scopes still imports every session, and stops sending
   expect(calls.filter((c) => c.scopes).length).toBe(1)
   expect(calls.length).toBe(3)
 })
+
+test("a subagent's session imports with its prompts labeled, and handoff on the first", async () => {
+  const at = Date.now()
+  const client = {
+    session: {
+      list: async () => ({
+        data: [{ id: "child", title: "child", parentID: "parent", projectID: "p", location: { directory: os.tmpdir() }, time: { created: 1, updated: at } }],
+        cursor: {},
+      }),
+    },
+    message: { list: async () => ({ data: [user("u1", "find the bug", at), reply("a1", "found it", at + 1), user("u2", "now fix it", at + 2)], cursor: {} }) },
+  }
+  const honcho = fakeHoncho()
+  const result = await run(honcho, client, await statePath())
+
+  expect(result.errors).toEqual([])
+  const saved = honcho.store.get("child")
+  expect(saved.map((m) => [m.content, m.metadata.subagent, m.metadata.parent_session_id, m.metadata.handoff])).toEqual([
+    ["find the bug", true, "parent", true],
+    ["found it", undefined, undefined, undefined],
+    ["now fix it", true, "parent", undefined],
+  ])
+})
+
+test("a project's shared session imports every transcript, though other tools' messages there carry no OpenCode id", async () => {
+  const at = Date.now()
+  const client = {
+    session: {
+      list: async () => ({
+        data: ["a", "b"].map((id) => ({ id, title: id, projectID: "p", location: { directory: os.tmpdir() }, time: { created: 1, updated: at } })),
+        cursor: {},
+      }),
+    },
+    message: { list: async ({ sessionID }) => ({ data: [user(`${sessionID}-u`, `hello from ${sessionID}`, at)], cursor: {} }) },
+  }
+  const honcho = fakeHoncho({ proj: [{ peerId: "user", content: "from Claude Code", metadata: { source: "claude-code" } }] })
+  const target = { honcho, workspaceId: "ws", userPeerId: "user", agentPeerId: "opencode", sharedSession: "proj" }
+  const result = await run(honcho, client, await statePath(), { route: async () => target })
+
+  expect(result.errors).toEqual([])
+  expect(result.unverifiableSessions).toEqual([])
+  expect(honcho.store.get("proj").map((m) => m.content)).toEqual(["from Claude Code", "hello from a", "hello from b"])
+})

@@ -11,9 +11,6 @@ export const PLUGIN_ID = "opencode-honcho"
 /** OAuth client registered for this plugin in Honcho cloud. */
 export const OAUTH_CLIENT_ID = "opencode-honcho"
 
-/** The honcho CLI's client, used for sign-in until Honcho cloud knows this plugin's own. */
-export const CLI_OAUTH_CLIENT_ID = "honcho-cli"
-
 let pluginVersion: string | undefined
 
 /**
