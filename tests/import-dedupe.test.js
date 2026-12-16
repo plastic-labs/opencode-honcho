@@ -170,3 +170,23 @@ test("a subagent's session imports with its prompts labeled, and handoff on the 
     ["now fix it", true, "parent", undefined],
   ])
 })
+
+test("a project's shared session imports every transcript, though other tools' messages there carry no OpenCode id", async () => {
+  const at = Date.now()
+  const client = {
+    session: {
+      list: async () => ({
+        data: ["a", "b"].map((id) => ({ id, title: id, projectID: "p", location: { directory: os.tmpdir() }, time: { created: 1, updated: at } })),
+        cursor: {},
+      }),
+    },
+    message: { list: async ({ sessionID }) => ({ data: [user(`${sessionID}-u`, `hello from ${sessionID}`, at)], cursor: {} }) },
+  }
+  const honcho = fakeHoncho({ proj: [{ peerId: "user", content: "from Claude Code", metadata: { source: "claude-code" } }] })
+  const target = { honcho, workspaceId: "ws", userPeerId: "user", agentPeerId: "opencode", sharedSession: "proj" }
+  const result = await run(honcho, client, await statePath(), { route: async () => target })
+
+  expect(result.errors).toEqual([])
+  expect(result.unverifiableSessions).toEqual([])
+  expect(honcho.store.get("proj").map((m) => m.content)).toEqual(["from Claude Code", "hello from a", "hello from b"])
+})

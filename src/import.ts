@@ -393,14 +393,16 @@ export type ExecuteImportOptions = PlanImportOptions & {
 /**
  * The OpenCode message ids Honcho already holds for a session, and how many of its messages carry
  * none (saved before message ids were recorded). Live capture and import both store the id.
+ * A shared session also holds other tools' messages, so only OpenCode's own count there.
  */
-const storedMessageIds = async (session: Awaited<ReturnType<Honcho["session"]>>) => {
+const storedMessageIds = async (session: Awaited<ReturnType<Honcho["session"]>>, shared: boolean) => {
   const ids = new Set<string>()
   let withoutId = 0
   for await (const message of await session.messages()) {
-    const id = isRecord(message.metadata) ? message.metadata.messageId : undefined
+    const metadata = isRecord(message.metadata) ? message.metadata : {}
+    const id = metadata.messageId
     if (typeof id === "string" && id) ids.add(id)
-    else withoutId += 1
+    else if (!shared || metadata.source === "opencode" || metadata.source === IMPORT_SOURCE) withoutId += 1
   }
   return { ids, withoutId }
 }
@@ -416,6 +418,8 @@ export const executeOpenCodeImport = async (options: ExecuteImportOptions): Prom
   const unverifiableSessions: string[] = []
   const errors: string[] = []
   let scopesDenied = false
+  // Read once per Honcho session: a project's shared session holds every one of its transcripts.
+  const storedBySession = new Map<string, Awaited<ReturnType<typeof storedMessageIds>>>()
 
   for (const sessionPlan of plan.sessions) {
     if (sessionPlan.skippedReason || !sessionPlan.messages) continue
@@ -444,8 +448,10 @@ export const executeOpenCodeImport = async (options: ExecuteImportOptions): Prom
       // The same session live capture writes to: upload only what Honcho doesn't have yet, matched by
       // OpenCode message id, so a chat captured live, or imported and then continued, isn't doubled.
       let toUpload = sessionPlan.messages
+      const storedKey = `${sessionPlan.workspaceId}\u0000${sessionPlan.honchoSessionKey}`
       if (existing.items.length) {
-        const stored = await storedMessageIds(session)
+        let stored = storedBySession.get(storedKey)
+        if (!stored) storedBySession.set(storedKey, (stored = await storedMessageIds(session, Boolean(sessionPlan.target?.sharedSession))))
         if (stored.withoutId > 0 && !options.force) {
           unverifiableSessions.push(sessionPlan.id)
           continue
@@ -475,6 +481,7 @@ export const executeOpenCodeImport = async (options: ExecuteImportOptions): Prom
         })),
       )
       await addMessagesBatched(session, payload)
+      for (const message of toUpload) if (message.id) storedBySession.get(storedKey)?.ids.add(message.id)
       state.imported[importStateKey(sessionPlan.workspaceId, sessionPlan.id)] = sessionPlan.timeUpdated
       await saveImportState(statePath, state)
       if (toUpload.length) uploadedSessions += 1
