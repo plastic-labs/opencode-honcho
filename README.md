@@ -43,7 +43,7 @@ If your shell cannot find `opencode`, restart your shell or source your shell co
 
 ## What You Get
 
-- **Every message saved** - Each OpenCode session is one Honcho session, named after the OpenCode session id. Every user and assistant message is saved; long ones are split into `[Part i/N]` messages, never truncated. Slash commands, harness-injected text and subagent prompts are skipped
+- **Every message saved** - Each OpenCode session is one Honcho session, named after the OpenCode session id. Every user and assistant message is saved; long ones are split into `[Part i/N]` messages, never truncated. Slash commands and harness-injected text are skipped. A subagent's session is saved too, its prompts labeled `subagent` and `parent_session_id`, plus `handoff` on the one that started it
 - **Scopes** - A new session joins two scopes: its git repository (worktrees share the repository's scope) and your machine's short hostname
 - **Your profile at session start** - The memory directives and your peer card are added to the system prompt once per session. Nothing is fetched or injected per turn
 - **Recall on demand** - The model calls `honcho_chat` to ask about you, optionally limited to a scope or widened to the whole workspace

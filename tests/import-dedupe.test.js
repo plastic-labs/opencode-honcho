@@ -147,3 +147,26 @@ test("a key that can't add scopes still imports every session, and stops sending
   expect(calls.filter((c) => c.scopes).length).toBe(1)
   expect(calls.length).toBe(3)
 })
+
+test("a subagent's session imports with its prompts labeled, and handoff on the first", async () => {
+  const at = Date.now()
+  const client = {
+    session: {
+      list: async () => ({
+        data: [{ id: "child", title: "child", parentID: "parent", projectID: "p", location: { directory: os.tmpdir() }, time: { created: 1, updated: at } }],
+        cursor: {},
+      }),
+    },
+    message: { list: async () => ({ data: [user("u1", "find the bug", at), reply("a1", "found it", at + 1), user("u2", "now fix it", at + 2)], cursor: {} }) },
+  }
+  const honcho = fakeHoncho()
+  const result = await run(honcho, client, await statePath())
+
+  expect(result.errors).toEqual([])
+  const saved = honcho.store.get("child")
+  expect(saved.map((m) => [m.content, m.metadata.subagent, m.metadata.parent_session_id, m.metadata.handoff])).toEqual([
+    ["find the bug", true, "parent", true],
+    ["found it", undefined, undefined, undefined],
+    ["now fix it", true, "parent", undefined],
+  ])
+})

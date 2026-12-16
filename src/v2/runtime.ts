@@ -77,7 +77,7 @@ export const setup = async (ctx: PluginContext) => {
 
   // `opencode run` creates its session before this instance's event stream is live, so
   // session.created can be missed. A session not seen yet is looked up for its directory and
-  // whether it is a subagent's (those are skipped). Until a lookup succeeds the session's type
+  // whether it is a subagent's (labeled, no peer card). Until a lookup succeeds the session's type
   // is unknown: nothing is captured or injected for it, and the next hook asks again.
   const seen = new Set<string>()
   const LOOKUP_ATTEMPTS = 2

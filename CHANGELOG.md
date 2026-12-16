@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Subagent sessions are saved and imported instead of skipped. Their prompts, written by the parent agent, carry `subagent: true` and `parent_session_id`, and the first one `handoff: true`, the keys claude-honcho and codex-honcho use.
+
 ## 0.3.0 - unreleased
 
 Breaking: settings move into `hosts.opencode`, and per-turn recall and the `HONCHO_*` shell variables are gone (below).

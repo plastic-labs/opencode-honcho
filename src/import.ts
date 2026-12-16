@@ -31,6 +31,8 @@ export type TranscriptSession = {
   title: string
   directory: string
   timeUpdated: number
+  /** Set for a subagent's session. */
+  parentID?: string
 }
 
 /** Where transcripts come from. One adapter per OpenCode generation. */
@@ -54,6 +56,7 @@ export type PlannedImportSession = {
   directory: string
   honchoSessionKey: string
   timeUpdated: number
+  parentID?: string
   messageCount: number
   alreadyImported: boolean
   skippedReason?: string
@@ -182,7 +185,13 @@ const listOpenCodeSessions = async (
   }
   return sessions
     .sort((left, right) => right.time.updated - left.time.updated)
-    .map((session) => ({ id: session.id, title: session.title, directory: session.directory, timeUpdated: session.time.updated }))
+    .map((session) => ({
+      id: session.id,
+      title: session.title,
+      directory: session.directory,
+      timeUpdated: session.time.updated,
+      ...(session.parentID ? { parentID: session.parentID } : {}),
+    }))
 }
 
 const readSessionTranscript = async (client: OpenCodeClient, sessionID: string): Promise<ImportMessage[]> => {
@@ -228,6 +237,7 @@ export const transcriptSourceFromV2Client = (client: OpenCodeClientV2): Transcri
           title: session.title || session.id,
           directory: session.location.directory,
           timeUpdated: session.time.updated,
+          ...(session.parentID ? { parentID: session.parentID } : {}),
         })
       }
       if (page.data.length < V2_PAGE_SIZE || !page.cursor.next) return sessions
@@ -274,6 +284,7 @@ export type PlanImportOptions = {
   workspaceId: string
   statePath?: string
   days?: number
+  /** Defaults to true: subagent sessions are imported, their prompts labeled as live capture does. */
   includeSubagents?: boolean
   /** Import sessions the state file marks as already imported, and sessions whose Honcho messages
    *  carry no message id (older versions). Messages Honcho has by id are still never sent twice. */
@@ -289,7 +300,7 @@ export const planOpenCodeImport = async (options: PlanImportOptions): Promise<Im
   if (!source) throw new Error("OpenCode import needs a transcript source")
 
   const state = await loadImportState(statePath)
-  const rows = await source.listSessions(days, options.includeSubagents === true)
+  const rows = await source.listSessions(days, options.includeSubagents !== false)
   const sessions: PlannedImportSession[] = []
 
   for (const row of rows) {
@@ -303,6 +314,7 @@ export const planOpenCodeImport = async (options: PlanImportOptions): Promise<Im
       directory: row.directory,
       honchoSessionKey: honchoSessionId(row.id),
       timeUpdated: row.timeUpdated,
+      ...(row.parentID ? { parentID: row.parentID } : {}),
       messageCount: messages.length,
       alreadyImported,
       skippedReason,
@@ -402,6 +414,12 @@ export const executeOpenCodeImport = async (options: ExecuteImportOptions): Prom
         toUpload = sessionPlan.messages.filter((message) => !message.id || !stored.ids.has(message.id))
         alreadyInHoncho += sessionPlan.messages.length - toUpload.length
       }
+      // A subagent's prompts are the parent agent's: labeled as live capture labels them.
+      const handoff = sessionPlan.parentID ? sessionPlan.messages.find((message) => message.role === "user") : undefined
+      const labels = (message: ImportMessage) =>
+        sessionPlan.parentID && message.role === "user"
+          ? { subagent: true, parent_session_id: sessionPlan.parentID, ...(message === handoff ? { handoff: true } : {}) }
+          : {}
       // Long messages are split into [Part i/N] messages, never truncated. Every part carries the id.
       const payload = toUpload.flatMap((message) =>
         chunkContent(message.content).map((content) => ({
@@ -413,6 +431,7 @@ export const executeOpenCodeImport = async (options: ExecuteImportOptions): Prom
             source: IMPORT_SOURCE,
             openCodeSessionId: sessionPlan.id,
             ...(message.id ? { messageId: message.id } : {}),
+            ...labels(message),
           },
         })),
       )
