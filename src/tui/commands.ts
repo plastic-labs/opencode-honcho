@@ -10,18 +10,19 @@ import {
   suggestPeerName,
 } from "@honcho-ai/harness-plugin-core"
 import { OAUTH_CLIENT_ID, createHonchoClient } from "../honcho-client.js"
-import { executeOpenCodeImport, planOpenCodeImport } from "../import.js"
+import { NO_CREDENTIAL, PROJECT_OFF, executeOpenCodeImport, planOpenCodeImport, type ImportRoute, type ImportTarget } from "../import.js"
 import {
   HOST,
   HOST_FIELDS,
   SCOPES_DENIED_NOTICE,
-  honchoSessionId,
+  honchoSessionFor,
   hostFieldPatch,
   isRecord,
   savedHostBlock,
   sessionUrl,
   loadSettings,
   migrateConfig,
+  projectNotices,
   readConfig,
   resolveConfigPath,
   LEGACY,
@@ -33,11 +34,11 @@ import type { TuiCommandSpec, TuiSession } from "./dialogs.js"
 
 export { resolveConfigPath }
 
-/** Settings after moving an older config into hosts.opencode, the same way the runtime does. */
-const currentSettings = async (refresh = false) => {
+/** Settings after moving an older config into hosts.opencode, the same way the runtime does; `cwd` picks the project file. */
+const currentSettings = async (refresh = false, cwd?: string) => {
   const configPath = resolveConfigPath()
   await migrateConfig(configPath)
-  return loadSettings(configPath, { refresh })
+  return loadSettings(configPath, { refresh, cwd })
 }
 
 /** The honcho CLI's own browser sign-in, which OpenCode can't use. */
@@ -49,6 +50,7 @@ const hasCliOnlySignIn = (file: Record<string, unknown>) => {
 
 /** Why memory is off, for a toast at launch; undefined when it is on. */
 export const launchNotice = (s: Settings): string | undefined => {
+  if (s.enabled === false) return undefined
   const auth = s.auth
   if (auth?.source === "oauth" && (auth.reauthRequired || (auth.expired && !auth.error))) {
     return "Your Honcho sign-in has expired, so nothing is being saved. Run /honcho:login to sign in again."
@@ -62,20 +64,20 @@ export const launchNotice = (s: Settings): string | undefined => {
 }
 
 /** Shows `launchNotice` when the TUI starts, so memory never stops without the user seeing why. */
-export const notifyAtLaunch = async (toast: (message: string) => void) => {
+export const notifyAtLaunch = async (toast: (message: string) => void, cwd?: string) => {
   try {
-    const message = launchNotice(await currentSettings(true))
+    const message = launchNotice(await currentSettings(true, cwd))
     if (message) toast(message)
   } catch {
     // Never block the TUI; /honcho:status still says what's wrong.
   }
 }
 
-export const describeAuth = (s: Pick<Settings, "auth" | "baseUrl">) => {
+export const describeAuth = (s: Pick<Settings, "auth" | "baseUrl"> & Partial<Pick<Settings, "project">>) => {
   const auth = s.auth
   if (!auth) return isCloud(s.baseUrl) ? "not signed in" : "none (self-hosted without auth)"
   if (auth.source === "env") return "HONCHO_API_KEY env var"
-  if (auth.source === "apiKey") return "API key"
+  if (auth.source === "apiKey") return s.project?.credential ? `API key from ${s.project.path}` : "API key"
   if (auth.reauthRequired) return "Honcho sign-in expired; run /honcho:login"
   const minutes = auth.expiresAt ? Math.round((auth.expiresAt - Date.now() / 1000) / 60) : 0
   return minutes > 0 ? `signed in with Honcho (token refreshes in ${minutes}m)` : "signed in with Honcho (token refreshes on next use)"
@@ -86,6 +88,13 @@ const sessionLines = (s: Settings, session: string) => {
   return [`Honcho session: ${session}`, ...(url ? [`Open it: ${url}`] : [])]
 }
 
+const projectLines = (s: Settings) => {
+  if (!s.project) return []
+  const off = !s.enabled ? " Honcho is off here." : !s.saveMessages ? " Messages here aren't saved." : ""
+  const sets = s.project.sets.length ? `, which sets ${s.project.sets.join(", ")}` : ""
+  return [`Project config: ${s.project.path}${sets}.${off}`]
+}
+
 export const statusMessage = (s: Settings, live: { openCodeSessionId?: string } = {}) =>
   [
     `Configured: ${s.configured ? "yes" : "no"}`,
@@ -94,12 +103,15 @@ export const statusMessage = (s: Settings, live: { openCodeSessionId?: string } 
     `Workspace: ${s.workspace}${s.legacyEnv.some((n) => n.startsWith("HONCHO_WORKSPACE_ID=")) ? " (from HONCHO_WORKSPACE_ID; the new name is HONCHO_WORKSPACE)" : ""}`,
     `Peer name: ${s.peerName}`,
     `AI peer: ${s.aiPeer}`,
-    ...(live.openCodeSessionId ? sessionLines(s, honchoSessionId(live.openCodeSessionId)) : []),
+    ...(live.openCodeSessionId ? sessionLines(s, honchoSessionFor(s, live.openCodeSessionId)) : []),
+    ...(s.sharedSession && !live.openCodeSessionId ? [`Shared Honcho session: ${s.sharedSession}`] : []),
     `Config: hosts.${HOST} in ${s.configPath}`,
+    ...projectLines(s),
     "",
     s.configured ? "Honcho is ready for OpenCode." : "Run /honcho:setup or /honcho:login to finish configuration.",
     ...s.warnings.map((warning) => `\n${warning} Run \`honcho doctor\` to fix it.`),
     ...s.legacyEnv.map((note) => `\n${note}`),
+    ...projectNotices(s).map((note) => `\n${note}`),
   ].join("\n")
 
 /** What is saved in hosts.opencode, with secrets masked. */
@@ -252,8 +264,9 @@ export const runSetup = async (session: TuiSession) => {
 }
 
 export const runStatus = async (session: TuiSession) => {
-  const s = await currentSettings()
-  await session.dialogs.alert({ title: "Honcho Status", message: statusMessage(s, session.liveStatus()) })
+  const live = session.liveStatus()
+  const s = await currentSettings(false, live.directory)
+  await session.dialogs.alert({ title: "Honcho Status", message: statusMessage(s, live) })
 }
 
 export const runSettings = async (session: TuiSession) => {
@@ -286,9 +299,16 @@ export const runConfig = async (session: TuiSession) => {
   if (value === undefined) return
   try {
     await saveHost(configPath, HOST, hostFieldPatch(field, value, block), LEGACY)
+    const project = (await loadSettings(configPath, { refresh: false, cwd: session.liveStatus?.().directory })).project
     await session.dialogs.alert({
       title: "Honcho config updated",
-      message: [`Saved ${field} to hosts.${HOST} in ${configPath}.`, "Open sessions keep the old value until restarted."].join("\n"),
+      message: [
+        `Saved ${field} to hosts.${HOST} in ${configPath}.`,
+        project && (project.sets as string[]).includes(field) ? `${project.path} sets ${field} for this project, so it keeps that value here.` : "",
+        "Open sessions keep the old value until restarted.",
+      ]
+        .filter(Boolean)
+        .join("\n"),
     })
   } catch (error) {
     await session.dialogs.alert({
@@ -298,24 +318,48 @@ export const runConfig = async (session: TuiSession) => {
   }
 }
 
-const formatImportPreview = (plan: Awaited<ReturnType<typeof planOpenCodeImport>>) => {
+/** Each transcript goes where its project's `.honcho/config.json` says, as live capture sends it. */
+export const importRoute = (configPath: string): ImportRoute => {
+  const clients = new Map<string, ImportTarget["honcho"]>()
+  const targets = new Map<string, ReturnType<ImportRoute>>()
+  const resolve = async (directory: string) => {
+    const s = await loadSettings(configPath, { refresh: false, cwd: directory })
+    if (!s.saveMessages) return "off" as const
+    if (!s.configured) return null
+    const key = [s.baseUrl, s.workspace, s.token].join("\u0000")
+    let honcho = clients.get(key)
+    if (!honcho) clients.set(key, (honcho = createHonchoClient({ apiKey: s.token, baseUrl: s.baseUrl, workspaceId: s.workspace })))
+    return { honcho, workspaceId: s.workspace, userPeerId: s.peerName, agentPeerId: s.aiPeer, sharedSession: s.sharedSession, scopeDir: s.scopeDir }
+  }
+  return (directory) => {
+    let target = targets.get(directory)
+    if (!target) targets.set(directory, (target = resolve(directory)))
+    return target
+  }
+}
+
+const formatImportPreview = (plan: Awaited<ReturnType<typeof planOpenCodeImport>>, workspace: string) => {
+  const count = (reason: string) => plan.sessions.filter((item) => item.skippedReason === reason).length
   const lines = [
     `Source: ${plan.source}`,
     `Window: last ${plan.days} days`,
     `Ready to import: ${plan.sessionCount} session(s), ${plan.messageCount} message(s)`,
     `Already imported: ${plan.alreadyImportedCount}`,
-    `Skipped empty: ${plan.skippedCount}`,
+    `Skipped empty: ${count("no text messages")}`,
+    ...(count(PROJECT_OFF) ? [`Skipped, their project's .honcho/config.json keeps messages out: ${count(PROJECT_OFF)}`] : []),
+    ...(count(NO_CREDENTIAL) ? [`Skipped, no Honcho credential for their project: ${count(NO_CREDENTIAL)}`] : []),
     "",
   ]
   for (const session of plan.sessions.filter((item) => !item.skippedReason).slice(0, 12)) {
-    lines.push(`- ${session.title} (${session.messageCount} msg)`)
+    const where = session.workspaceId !== workspace ? ` → ${session.workspaceId}` : ""
+    lines.push(`- ${session.title} (${session.messageCount} msg)${where}`)
   }
   if (plan.sessionCount > 12) lines.push(`- … and ${plan.sessionCount - 12} more`)
   return lines.join("\n")
 }
 
 export const runImport = async (session: TuiSession) => {
-  const s = await currentSettings(true)
+  const s = await currentSettings(true, session.liveStatus?.().directory)
   if (!s.configured) {
     await session.dialogs.alert({
       title: "Honcho import",
@@ -324,9 +368,10 @@ export const runImport = async (session: TuiSession) => {
     return
   }
 
+  const route = importRoute(s.configPath)
   let plan: Awaited<ReturnType<typeof planOpenCodeImport>>
   try {
-    plan = await planOpenCodeImport({ source: session.transcripts, workspaceId: s.workspace })
+    plan = await planOpenCodeImport({ source: session.transcripts, workspaceId: s.workspace, route })
   } catch (error) {
     await session.dialogs.alert({
       title: "Honcho import",
@@ -335,7 +380,7 @@ export const runImport = async (session: TuiSession) => {
     return
   }
 
-  const preview = formatImportPreview(plan)
+  const preview = formatImportPreview(plan, s.workspace)
   if (plan.sessionCount === 0) {
     await session.dialogs.alert({ title: "Honcho import", message: `${preview}\n\nNothing new to import.` })
     return
@@ -358,14 +403,16 @@ export const runImport = async (session: TuiSession) => {
     const result = await executeOpenCodeImport({
       source: session.transcripts,
       workspaceId: s.workspace,
+      route,
       honcho,
       userPeerId: s.peerName,
       agentPeerId: s.aiPeer,
     })
+    const workspaces = [...new Set(result.sessions.filter((item) => !item.skippedReason).map((item) => item.workspaceId))]
     await session.dialogs.alert({
       title: "Honcho import",
       message: [
-        `Imported ${result.uploadedMessages} message(s) across ${result.uploadedSessions} session(s) into ${s.workspace}.`,
+        `Imported ${result.uploadedMessages} message(s) across ${result.uploadedSessions} session(s) into ${workspaces.join(", ") || s.workspace}.`,
         result.alreadyInHoncho > 0 ? `Skipped ${result.alreadyInHoncho} message(s) Honcho already had.` : "",
         result.unverifiableSessions.length > 0
           ? `Left ${result.unverifiableSessions.length} session(s) alone: Honcho has messages for them from an older version, so new ones can't be told apart from duplicates.`

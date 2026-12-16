@@ -10,7 +10,9 @@ export const sessionFromV2 = (context: TuiContext): TuiSession => ({
   dialogs: context.ui.dialog as Dialogs,
   liveStatus: () => {
     const route = context.ui.router.current()
-    return { openCodeSessionId: route.type === "session" && typeof route.sessionID === "string" ? route.sessionID : undefined }
+    const openCodeSessionId = route.type === "session" && typeof route.sessionID === "string" ? route.sessionID : undefined
+    const directory = (openCodeSessionId ? context.data?.session?.get(openCodeSessionId)?.location?.directory : undefined) ?? context.location?.directory
+    return { openCodeSessionId, ...(directory ? { directory } : {}) }
   },
   transcripts: transcriptSourceFromV2Client(context.client),
 })
@@ -36,5 +38,8 @@ export const setup = async (context: TuiContext) => {
       return undefined
     },
   })
-  void notifyAtLaunch((message) => context.ui.toast.show({ variant: "warning", title: "Honcho", message, duration: 10_000 }))
+  void notifyAtLaunch(
+    (message) => context.ui.toast.show({ variant: "warning", title: "Honcho", message, duration: 10_000 }),
+    context.location?.directory,
+  )
 }

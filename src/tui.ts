@@ -1,5 +1,5 @@
 import type { TuiPluginModule } from "@opencode-ai/plugin/tui"
-import { launchNotice, resolveConfigPath, runConfig, runLogin, settingsMessage, statusMessage, validateCloudApiKey } from "./tui/commands.js"
+import { importRoute, launchNotice, resolveConfigPath, runConfig, runLogin, settingsMessage, statusMessage, validateCloudApiKey } from "./tui/commands.js"
 import { buildCommands, deriveLiveStatus, tui } from "./tui/v1.js"
 import { buildCommandsV2, setup } from "./tui/v2.js"
 
@@ -16,6 +16,7 @@ export const __testing = {
   buildCommands,
   buildCommandsV2,
   deriveLiveStatus,
+  importRoute,
   launchNotice,
   runConfig,
   runLogin,

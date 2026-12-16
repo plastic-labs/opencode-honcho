@@ -48,16 +48,33 @@ export type ImportMessage = {
   createdAt?: string
 }
 
+/** Where a transcript goes, from its project's settings. */
+export type ImportTarget = {
+  honcho: Honcho
+  workspaceId: string
+  userPeerId: string
+  agentPeerId: string
+  /** The Honcho session every chat in the project shares; unset for one per chat. */
+  sharedSession?: string | null
+  /** The directory whose repository names the repo scope; unset for the transcript's own. */
+  scopeDir?: string
+}
+
+/** A transcript's target from its directory: "off" when its project keeps messages out of Honcho, null without a credential. */
+export type ImportRoute = (directory: string) => Promise<ImportTarget | "off" | null>
+
 export type PlannedImportSession = {
   id: string
   title: string
   directory: string
+  workspaceId: string
   honchoSessionKey: string
   timeUpdated: number
   messageCount: number
   alreadyImported: boolean
   skippedReason?: string
   messages: ImportMessage[]
+  target?: ImportTarget
 }
 
 export type ImportPlan = {
@@ -68,7 +85,7 @@ export type ImportPlan = {
   messageCount: number
   skippedCount: number
   alreadyImportedCount: number
-  sessions: Array<Omit<PlannedImportSession, "messages"> & { messages?: ImportMessage[] }>
+  sessions: Array<Omit<PlannedImportSession, "messages" | "target"> & { messages?: ImportMessage[]; target?: ImportTarget }>
 }
 
 export type ImportUploadResult = ImportPlan & {
@@ -88,6 +105,10 @@ export type ImportUploadResult = ImportPlan & {
 type ImportState = {
   imported: Record<string, number>
 }
+
+/** Skip reasons for a transcript whose project keeps messages out, or has no credential. */
+export const PROJECT_OFF = "its project's .honcho/config.json keeps messages out of Honcho"
+export const NO_CREDENTIAL = "no Honcho credential for its project"
 
 const IMPORT_STATE_FILE_NAME = "opencode-import-state.json"
 const IMPORT_SOURCE = "opencode-sdk"
@@ -274,6 +295,8 @@ export type PlanImportOptions = {
   client?: OpenCodeClient
   source?: TranscriptSource
   workspaceId: string
+  /** Sends each transcript where its project's `.honcho/config.json` says; without it, everything goes to `workspaceId`. */
+  route?: ImportRoute
   statePath?: string
   days?: number
   includeSubagents?: boolean
@@ -295,20 +318,33 @@ export const planOpenCodeImport = async (options: PlanImportOptions): Promise<Im
   const sessions: PlannedImportSession[] = []
 
   for (const row of rows) {
-    const messages = await source.readTranscript(row.id)
-    const alreadyImported = state.imported[importStateKey(options.workspaceId, row.id)] === row.timeUpdated
+    const routed = options.route ? await options.route(row.directory) : undefined
+    const target = routed && routed !== "off" ? routed : undefined
+    const workspaceId = target?.workspaceId ?? options.workspaceId
+    const messages = routed === "off" || routed === null ? [] : await source.readTranscript(row.id)
+    const alreadyImported = state.imported[importStateKey(workspaceId, row.id)] === row.timeUpdated
     const skippedReason =
-      messages.length === 0 ? "no text messages" : alreadyImported && !options.force ? "already imported" : undefined
+      routed === "off"
+        ? PROJECT_OFF
+        : routed === null
+          ? NO_CREDENTIAL
+          : messages.length === 0
+            ? "no text messages"
+            : alreadyImported && !options.force
+              ? "already imported"
+              : undefined
     sessions.push({
       id: row.id,
       title: row.title,
       directory: row.directory,
-      honchoSessionKey: honchoSessionId(row.id),
+      workspaceId,
+      honchoSessionKey: target?.sharedSession || honchoSessionId(row.id),
       timeUpdated: row.timeUpdated,
       messageCount: messages.length,
       alreadyImported,
       skippedReason,
       messages,
+      ...(target ? { target } : {}),
     })
   }
 
@@ -321,8 +357,8 @@ export const planOpenCodeImport = async (options: PlanImportOptions): Promise<Im
     messageCount: uploadable.reduce((sum, session) => sum + session.messageCount, 0),
     skippedCount: sessions.filter((session) => session.skippedReason && session.skippedReason !== "already imported").length,
     alreadyImportedCount: sessions.filter((session) => session.alreadyImported).length,
-    sessions: sessions.map((session) =>
-      options.includeMessages ? session : { ...session, messages: undefined },
+    sessions: sessions.map(({ target, ...session }) =>
+      options.includeMessages ? { ...session, ...(target ? { target } : {}) } : { ...session, messages: undefined },
     ),
   }
 }
@@ -371,18 +407,19 @@ export const executeOpenCodeImport = async (options: ExecuteImportOptions): Prom
 
   for (const sessionPlan of plan.sessions) {
     if (sessionPlan.skippedReason || !sessionPlan.messages) continue
+    const { honcho, userPeerId, agentPeerId, scopeDir }: Omit<ImportTarget, "workspaceId"> = sessionPlan.target ?? options
     try {
       // Repository and machine scopes, as live capture adds them: only to a session Honcho doesn't
       // have yet, since adding a scope to one that holds messages queues a backfill.
-      const existing = await options.honcho.sessions({ filters: { id: sessionPlan.honchoSessionKey }, size: 1 })
-      const scopes = existing.items.length || scopesDenied ? null : await sessionScopes(sessionPlan.directory)
+      const existing = await honcho.sessions({ filters: { id: sessionPlan.honchoSessionKey }, size: 1 })
+      const scopes = existing.items.length || scopesDenied ? null : await sessionScopes(scopeDir ?? sessionPlan.directory)
       const peers: [string, typeof PEER_CONFIG][] = [
-        [options.userPeerId, { ...PEER_CONFIG }],
-        [options.agentPeerId, { ...PEER_CONFIG }],
+        [userPeerId, { ...PEER_CONFIG }],
+        [agentPeerId, { ...PEER_CONFIG }],
       ]
       let session
       try {
-        session = await options.honcho.session(sessionPlan.honchoSessionKey, {
+        session = await honcho.session(sessionPlan.honchoSessionKey, {
           peers,
           ...(scopes?.length ? { scopes } : {}),
         })
@@ -390,7 +427,7 @@ export const executeOpenCodeImport = async (options: ExecuteImportOptions): Prom
         // Only a workspace-level key may add a session to scopes; save the session without them.
         if (!scopes?.length || !isScopeDenied(error)) throw error
         scopesDenied = true
-        session = await options.honcho.session(sessionPlan.honchoSessionKey, { peers })
+        session = await honcho.session(sessionPlan.honchoSessionKey, { peers })
       }
       // The same session live capture writes to: upload only what Honcho doesn't have yet, matched by
       // OpenCode message id, so a chat captured live, or imported and then continued, isn't doubled.
@@ -407,7 +444,7 @@ export const executeOpenCodeImport = async (options: ExecuteImportOptions): Prom
       // Long messages are split into [Part i/N] messages, never truncated. Every part carries the id.
       const payload = toUpload.flatMap((message) =>
         chunkContent(message.content).map((content) => ({
-          peerId: message.role === "user" ? options.userPeerId : options.agentPeerId,
+          peerId: message.role === "user" ? userPeerId : agentPeerId,
           content,
           ...(message.createdAt ? { createdAt: message.createdAt } : {}),
           metadata: {
@@ -419,7 +456,7 @@ export const executeOpenCodeImport = async (options: ExecuteImportOptions): Prom
         })),
       )
       await addMessagesBatched(session, payload)
-      state.imported[importStateKey(options.workspaceId, sessionPlan.id)] = sessionPlan.timeUpdated
+      state.imported[importStateKey(sessionPlan.workspaceId, sessionPlan.id)] = sessionPlan.timeUpdated
       await saveImportState(statePath, state)
       if (toUpload.length) uploadedSessions += 1
       uploadedMessages += toUpload.length
@@ -430,7 +467,7 @@ export const executeOpenCodeImport = async (options: ExecuteImportOptions): Prom
 
   return {
     ...plan,
-    sessions: plan.sessions.map(({ messages: _messages, ...session }) => session),
+    sessions: plan.sessions.map(({ messages: _messages, target: _target, ...session }) => session),
     dryRun: false,
     uploadedSessions,
     uploadedMessages,
