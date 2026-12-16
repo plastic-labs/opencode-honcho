@@ -43,12 +43,14 @@ If your shell cannot find `opencode`, restart your shell or source your shell co
 
 ## What You Get
 
-- **Every message saved** - Each OpenCode session is one Honcho session, named after the OpenCode session id. Every user and assistant message is saved; long ones are split into `[Part i/N]` messages, never truncated. Slash commands, harness-injected text and subagent prompts are skipped
+- **Every message saved** - Each OpenCode session is one Honcho session, named after the OpenCode session id, unless chats share one (see [Project settings](#project-settings)). Every user and assistant message is saved; long ones are split into `[Part i/N]` messages, never truncated. Slash commands, harness-injected text and subagent prompts are skipped
 - **Scopes** - A new session joins two scopes: its git repository (worktrees share the repository's scope) and your machine's short hostname
 - **Your profile at session start** - The memory directives and your peer card are added to the system prompt once per session. Nothing is fetched or injected per turn
 - **Recall on demand** - The model calls `honcho_chat` to ask about you, optionally limited to a scope or widened to the whole workspace
 - **Honcho Memory Skill** - A `honcho-memory` skill is installed into OpenCode's skills directory so the agent knows when to pull and save memory on its own
 - **Cloud or self-hosted** - Sign in to Honcho Cloud, use an API key, or point at your own Honcho
+- **Per-project settings** - A project's `.honcho/config.json` can give it its own workspace, server or shared session, or turn memory off there
+- **Never silently off** - When memory is off (not signed in, or the sign-in expired), a toast says so when OpenCode starts. `/honcho:status` links to the session in Honcho
 
 ## Installation Output
 
@@ -71,7 +73,9 @@ The plugin keeps its settings in one block, `hosts.opencode`, in `~/.honcho/conf
       "peerName": "user",    // your name in Honcho
       "workspace": "opencode",
       "aiPeer": "opencode",
-      "baseUrl": "http://127.0.0.1:8000" // self-hosted only; omit for Honcho Cloud
+      "baseUrl": "http://127.0.0.1:8000", // self-hosted only; omit for Honcho Cloud
+      "dashboardUrl": "http://127.0.0.1:3000/sessions/{session}", // self-hosted only
+      "sessionStrategy": "per-repo" // optional: chats in a repository share one session
     }
   }
 }
@@ -84,8 +88,34 @@ The plugin keeps its settings in one block, `hosts.opencode`, in `~/.honcho/conf
 | `workspace` | `opencode` | `HONCHO_WORKSPACE` overrides it. The older `HONCHO_WORKSPACE_ID` still overrides it too, with a note in `/honcho:status` |
 | `aiPeer` | `opencode` | `HONCHO_AI_PEER` overrides it |
 | `baseUrl` | Honcho Cloud | `HONCHO_BASE_URL` (or `HONCHO_URL`) overrides it. A self-hosted Honcho without auth needs no key |
+| `dashboardUrl` | none | Self-hosted only: the session link `/honcho:status` shows, with `{workspace}` and `{session}` filled in. Honcho Cloud links to app.honcho.dev. Changing `baseUrl` with `/honcho:config` or `/honcho:setup` drops it |
+| `sessionStrategy` | one session per chat | `per-repo`: chats in a git repository share one session, named after it. `per-directory`: chats in a directory share one, named after it |
 
-Upgrading from an older version writes the API key, server, workspace and peer that version was using into `hosts.opencode` on first start, and drops the settings this version no longer has (`recallMode`, `observationMode`, `sessionStrategy`, `removeUserPrefix`, `agentObserveMe`). Older versions kept your memory under the peer `user-<peerName>` unless `removeUserPrefix` was `true`, so that is the `peerName` you get, and your memory stays where it was. The top level and other plugins' blocks are left alone; `honcho doctor` from the Honcho CLI cleans those up once every plugin reads its own block. Both peers join each session with Honcho's defaults: each is modeled from its own messages, neither models the other.
+Upgrading from an older version writes the API key, server, workspace and peer that version was using into `hosts.opencode` on first start, and drops the settings this version no longer has (`recallMode`, `observationMode`, `removeUserPrefix`, `agentObserveMe`, and 0.2.1's `sessionStrategy`). Older versions kept your memory under the peer `user-<peerName>` unless `removeUserPrefix` was `true`, so that is the `peerName` you get, and your memory stays where it was. The top level and other plugins' blocks are left alone; `honcho doctor` from the Honcho CLI cleans those up once every plugin reads its own block. Both peers join each session with Honcho's defaults: each is modeled from its own messages, neither models the other.
+
+### Project settings
+
+A project can keep its own settings in `.honcho/config.json` at its root, the same file claude-honcho and codex-honcho read. It applies to every directory below it (the search stops below your home directory and skips a file another user owns). Fields go in `hosts.opencode`, which wins, or at the top level, where every plugin reads them:
+
+```jsonc
+{
+  "workspace": "acme",            // this project's memory in its own workspace
+  "sessionName": "acme",          // every chat here shares one Honcho session
+  "hosts": { "opencode": { "aiPeer": "opencode-acme" } }
+}
+```
+
+| Field | What it does |
+| --- | --- |
+| `workspace`, `peerName`, `aiPeer` | Override the global values here. `HONCHO_*` env vars still win |
+| `baseUrl`, `apiKey`, `dashboardUrl` | Send this project's memory to another server. A key goes only to its own server: the project's `apiKey` to the server the file names, your global key or sign-in only to the global server |
+| `sessionName` | Every chat in the project shares this session |
+| `sessionStrategy` | `per-repo` (one session per git repository inside the project) or `per-directory` (one for the project). Any other value keeps one session per chat. Unset, with no `sessionName`, the global `sessionStrategy` applies |
+| `splitSubmodules` | Each git repository inside the project gets its own repository scope |
+| `enabled: false` | Turns the plugin off here: nothing saved, no peer card, tools say it's off |
+| `saveMessages: false` | Keeps this project's messages out of Honcho, live and on import |
+
+The plugin never writes this file, and `honcho_set_config` refuses a field it sets. The file can hold a key, so keep it out of git: the log and `/honcho:status` warn when git tracks it, or when it sends memory to a server other than the global one.
 
 If OpenCode is running in Docker or another remote environment, `localhost` may not refer to your machine. The configured `baseUrl` must be reachable from the OpenCode host runtime.
 
@@ -96,15 +126,15 @@ The plugin logs to `opencode-honcho.log` next to the config file (capped at 1 MB
 | Command | Description |
 | --- | --- |
 | `/honcho:setup` | Connect to Honcho Cloud (sign in or API key) or a self-hosted Honcho, and confirm your `peerName` |
-| `/honcho:login` | Sign in to Honcho Cloud in your browser (with the `honcho-cli` OAuth client until `opencode-honcho` is registered) |
-| `/honcho:status` | Show the effective settings, how the plugin signs in, and the Honcho session for the current OpenCode session |
+| `/honcho:login` | Sign in to Honcho Cloud in your browser |
+| `/honcho:status` | Show the effective settings, how the plugin signs in, the project's `.honcho/config.json`, and the Honcho session for the current OpenCode session with a link to it |
 | `/honcho:settings` | Show what is saved in `hosts.opencode` |
 | `/honcho:config` | Edit one `hosts.opencode` field |
 | `/honcho:import` | Preview or import your local OpenCode session history into Honcho |
 
 ### Importing local history
 
-`/honcho:import` reads session history through the OpenCode SDK client that the plugin receives and uploads user/assistant text with original timestamps, each OpenCode session into the Honcho session of the same id.
+`/honcho:import` reads session history through the OpenCode SDK client that the plugin receives and uploads user/assistant text with original timestamps, each OpenCode session into the Honcho session of the same id (or its project's shared session). Each transcript goes where its project's `.honcho/config.json` says; a project with `saveMessages: false` is skipped. Compaction summaries are not imported.
 
 - First call (or the TUI preview) is a dry run — it does not upload.
 - Confirming sends conversation content to Honcho. Already-imported sessions are skipped (`~/.honcho/opencode-import-state.json`).
@@ -118,9 +148,9 @@ The plugin exposes these tools inside OpenCode:
 | `honcho_chat` | Ask Honcho about the user (their own view of themselves). `scope` limits the answer to one or more scopes, `workspace: true` asks across the whole workspace, `reasoning_level` (`minimal` to `max`) defaults to `medium` |
 | `honcho_search` | Search saved messages in this session, or the whole workspace with `workspace: true` |
 | `honcho_create_conclusion` | Save an insight about the user (only when the model chooses to) |
-| `honcho_status` | Show the effective settings, auth, Honcho session id and scopes, and config warnings |
+| `honcho_status` | Show the effective settings, auth, Honcho session id, link and scopes, the project's `.honcho/config.json`, and config warnings |
 | `honcho_get_config` | Read the effective settings |
-| `honcho_set_config` | Save `peerName`, `workspace`, `aiPeer` or `baseUrl` to `hosts.opencode` |
+| `honcho_set_config` | Save `peerName`, `workspace` or `aiPeer` to `hosts.opencode` (not a field the project's `.honcho/config.json` sets) |
 | `honcho_setup` | Validate an API key (or self-hosted `baseUrl`) and save it with `peerName` |
 
 ## Plugin Surfaces

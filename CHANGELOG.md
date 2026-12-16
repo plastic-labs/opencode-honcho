@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- A project's `.honcho/config.json`, the file claude-honcho and codex-honcho read, sets that project's workspace, peers, server and key, shares one session across its chats (`sessionName`, or `sessionStrategy` `per-repo` / `per-directory`), and can turn memory (`enabled`) or saving (`saveMessages`) off there. `/honcho:import` sends each transcript where its project says.
+- `hosts.opencode.sessionStrategy` (`per-repo` or `per-directory`) shares sessions outside such projects.
+- A toast at launch says when memory is off: not signed in, sign-in expired, or only the Honcho CLI signed in.
+- `/honcho:status` and `honcho_status` link to the session: app.honcho.dev on Honcho Cloud, `dashboardUrl` on a self-hosted server.
+
+### Fixed
+
+- `/honcho:import` on OpenCode 1.x no longer saves compaction summaries as assistant replies.
+
+### Changed
+
+- `/honcho:login` uses only the `opencode-honcho` OAuth client; the `honcho-cli` fallback is gone.
+
 ## 0.3.0 - unreleased
 
 Breaking: settings move into `hosts.opencode`, and per-turn recall and the `HONCHO_*` shell variables are gone (below).
