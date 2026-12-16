@@ -35,14 +35,14 @@ test("upgrading a 0.2.1 config keeps the peer, workspace and key it was using", 
   const before = { apiKey: "k", peerName: "Sam", workspace: "other", hosts: { opencode: { workspace: "W", sessionStrategy: "per-directory" } } }
   await writeFile(configPath, JSON.stringify(before))
 
-  assert.ok((await core.migrateConfig(configPath)).length)
+  assert.ok((await core.migrateConfig(configPath)).changed.length)
   const after = JSON.parse(await readFile(configPath, "utf-8"))
   assert.equal(after.hosts.opencode.peerName, "user-sam")
-  assert.equal(after.hosts.opencode.workspace, "w")
+  assert.equal(after.hosts.opencode.workspace, "w") // what 0.2.1 sent, so memory stays put (#64)
   assert.equal(after.hosts.opencode.apiKey, "k")
   assert.equal(after.hosts.opencode.sessionStrategy, undefined)
   assert.equal(after.peerName, "Sam") // top level untouched
-  assert.deepEqual(await core.migrateConfig(configPath), []) // already migrated
+  assert.deepEqual(await core.migrateConfig(configPath), { changed: [], notices: [] }) // already migrated
 })
 
 test("a sign-in cancelled while the last token request is in flight saves nothing", async () => {
@@ -142,6 +142,48 @@ test("HONCHO_WORKSPACE_ID is a runtime alias with 0.2.1's precedence, and nothin
       assert.equal((await core.loadSettings(configPath, { refresh: false })).workspace, workspace, name)
     })
     assert.equal(await readFile(configPath, "utf-8"), before, `${name}: file unchanged`)
+  }
+})
+
+// #64: 0.2.1 lowercased the workspace; this version keeps it as written.
+test("the workspace keeps its case from the file and from HONCHO_WORKSPACE", async () => {
+  const { core, configPath } = await envFixture({ hosts: { opencode: { apiKey: "k", workspace: "HomeOpencode", schemaVersion: 2 } } })
+  await withEnv({}, async () => {
+    await core.migrateConfig(configPath)
+    assert.equal((await core.loadSettings(configPath, { refresh: false })).workspace, "HomeOpencode")
+  })
+  await withEnv({ HONCHO_WORKSPACE: "TeamMemory" }, async () => {
+    assert.equal((await core.loadSettings(configPath, { refresh: false })).workspace, "TeamMemory")
+  })
+})
+
+test("upgrading a 0.2.1 config with a capitalised workspace and aiPeer keeps the memory where it is, and says so", async () => {
+  const { readFile } = await import("node:fs/promises")
+  const { core, configPath } = await envFixture({ apiKey: "k", hosts: { opencode: { workspace: "HomeOpencode", aiPeer: "Open Code" } } })
+  await withEnv({}, async () => {
+    const { notices } = await core.migrateConfig(configPath)
+    const block = JSON.parse(await readFile(configPath, "utf-8")).hosts.opencode
+    assert.equal(block.workspace, "homeopencode")
+    assert.equal(block.aiPeer, "open-code")
+    assert.deepEqual(notices, [
+      'opencode-honcho 0.2.1 used workspace "HomeOpencode" as "homeopencode", so hosts.opencode now says "homeopencode" and your memory stays where it is. To use "HomeOpencode" instead, set workspace to it; it won\'t have what was saved under "homeopencode".',
+      'opencode-honcho 0.2.1 used aiPeer "Open-Code" as "open-code", so hosts.opencode now says "open-code" and your memory stays where it is. To use "Open-Code" instead, set aiPeer to it; it won\'t have what was saved under "open-code".',
+    ])
+    assert.deepEqual(await core.migrateConfig(configPath), { changed: [], notices: [] }) // said once
+  })
+
+  // Nothing to say for a lowercase name (sent as written all along) or a block written for this version,
+  // which keeps its capitals.
+  const cases = [
+    [{ apiKey: "k", workspace: "home-opencode" }, "home-opencode"],
+    [{ apiKey: "k", peerName: "sam", workspace: "HomeOpencode" }, "HomeOpencode"],
+  ]
+  for (const [block, workspace] of cases) {
+    const other = await envFixture({ hosts: { opencode: block } })
+    await withEnv({}, async () => {
+      assert.deepEqual((await other.core.migrateConfig(other.configPath)).notices, [], workspace)
+      assert.equal((await other.core.loadSettings(other.configPath, { refresh: false })).workspace, workspace)
+    })
   }
 })
 

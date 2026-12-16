@@ -85,13 +85,13 @@ The plugin keeps its settings in one block, `hosts.opencode`, in `~/.honcho/conf
 | --- | --- | --- |
 | `apiKey` / `oauth` | none | `HONCHO_API_KEY` overrides both. With both set, a live sign-in wins. Sign-in is Honcho Cloud only |
 | `peerName` | `$USER` | `HONCHO_PEER_NAME` overrides it |
-| `workspace` | `opencode` | `HONCHO_WORKSPACE` overrides it. The older `HONCHO_WORKSPACE_ID` still overrides it too, with a note in `/honcho:status` |
+| `workspace` | `opencode` | Used exactly as written: `HomeOpencode` and `homeopencode` are different workspaces. `HONCHO_WORKSPACE` overrides it. The older `HONCHO_WORKSPACE_ID` still overrides it too, with a note in `/honcho:status` |
 | `aiPeer` | `opencode` | `HONCHO_AI_PEER` overrides it |
 | `baseUrl` | Honcho Cloud | `HONCHO_BASE_URL` (or `HONCHO_URL`) overrides it. A self-hosted Honcho without auth needs no key |
 | `dashboardUrl` | none | Self-hosted only: the session link `/honcho:status` shows, with `{workspace}` and `{session}` filled in. Honcho Cloud links to app.honcho.dev. Changing `baseUrl` with `/honcho:config` or `/honcho:setup` drops it |
 | `sessionStrategy` | one session per chat | `per-repo`: chats in a git repository share one session, named after it. `per-directory`: chats in a directory share one, named after it |
 
-Upgrading from an older version writes the API key, server, workspace and peer that version was using into `hosts.opencode` on first start, and drops the settings this version no longer has (`recallMode`, `observationMode`, `removeUserPrefix`, `agentObserveMe`, and 0.2.1's `sessionStrategy`). Older versions kept your memory under the peer `user-<peerName>` unless `removeUserPrefix` was `true`, so that is the `peerName` you get, and your memory stays where it was. The top level and other plugins' blocks are left alone; `honcho doctor` from the Honcho CLI cleans those up once every plugin reads its own block. Both peers join each session with Honcho's defaults: each is modeled from its own messages, neither models the other.
+Upgrading from an older version writes the API key, server, workspace and peer that version was using into `hosts.opencode` on first start, and drops the settings this version no longer has (`recallMode`, `observationMode`, `removeUserPrefix`, `agentObserveMe`, and 0.2.1's `sessionStrategy`). Older versions kept your memory under the peer `user-<peerName>` unless `removeUserPrefix` was `true`, so that is the `peerName` you get, and your memory stays where it was. Older versions also lowercased the workspace and `aiPeer` (`HomeOpencode` was sent as `homeopencode`), so the lowercase name is the one written, and the log says so. Names you set from then on are used as written. The top level and other plugins' blocks are left alone; `honcho doctor` from the Honcho CLI cleans those up once every plugin reads its own block. Both peers join each session with Honcho's defaults: each is modeled from its own messages, neither models the other.
 
 ### Project settings
 

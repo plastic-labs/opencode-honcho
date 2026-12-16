@@ -12,12 +12,13 @@
 ### Fixed
 
 - `/honcho:import` on OpenCode 1.x no longer saves compaction summaries as assistant replies.
+- Upgrading from 0.2.1 logs why a capitalised workspace or `aiPeer` became lowercase (0.2.1 sent it that way, so memory stays where it is) instead of changing it silently (#64).
 
 ### Changed
 
 - `/honcho:login` uses only the `opencode-honcho` OAuth client; the `honcho-cli` fallback is gone.
 
-## 0.3.0 - unreleased
+## 0.3.0
 
 Breaking: settings move into `hosts.opencode`, and per-turn recall and the `HONCHO_*` shell variables are gone (below).
 
