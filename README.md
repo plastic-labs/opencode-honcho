@@ -111,14 +111,14 @@ A project can keep its own settings in `.honcho/config.json` at its root, the sa
 | Field | What it does |
 | --- | --- |
 | `workspace`, `peerName`, `aiPeer` | Override the global values here. `HONCHO_*` env vars still win |
-| `baseUrl`, `apiKey`, `dashboardUrl` | Send this project's memory to another server. A key goes only to its own server: the project's `apiKey` to the server the file names, your global key or sign-in only to the global server |
+| `baseUrl`, `apiKey`, `dashboardUrl` | Send this project's memory to another server. A key goes only to its own server: the project's `apiKey` to the server the file names, your global key or sign-in only to the global server. Ignored in a file git tracks, so a cloned repository can't pick where your memory goes, and on Windows in a file outside your home folder |
 | `sessionName` | Every chat in the project shares this session |
 | `sessionStrategy` | `per-repo` (one session per git repository inside the project) or `per-directory` (one for the project). Any other value keeps one session per chat. Unset, with no `sessionName`, the global `sessionStrategy` applies |
 | `splitSubmodules` | Each git repository inside the project gets its own repository scope |
 | `enabled: false` | Turns the plugin off here: nothing saved, no peer card, tools say it's off |
 | `saveMessages: false` | Keeps this project's messages out of Honcho, live and on import |
 
-The plugin never writes this file, and `honcho_set_config` refuses a field it sets. The file can hold a key, so keep it out of git: the log and `/honcho:status` warn when git tracks it, or when it sends memory to a server other than the global one.
+The plugin never writes this file, and `honcho_set_config` refuses a field it sets. The file can hold a key, so keep it out of git: the log and `/honcho:status` warn when git tracks it, when its server settings are ignored, or when it sends memory to a server other than the global one.
 
 If OpenCode is running in Docker or another remote environment, `localhost` may not refer to your machine. The configured `baseUrl` must be reachable from the OpenCode host runtime.
 

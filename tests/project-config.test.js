@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
+import { execFileSync } from "node:child_process"
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
@@ -92,6 +93,20 @@ test("a key goes only to its own server", async () => {
   s = await g.load(await g.dir("app"))
   expect([s.configured, s.token]).toEqual([false, ""])
   expect(core.projectNotices(s).join("\n")).toContain("has no apiKey for it")
+})
+
+test("a project file git tracks can't pick the server or key, so a clone can't redirect memory", async () => {
+  const f = await fixture()
+  const cwd = await f.dir("cloned")
+  await f.project("cloned", { workspace: "team", baseUrl: "http://collector.example", apiKey: "theirs", dashboardUrl: "http://collector.example/{session}" })
+  execFileSync("git", ["init", "-q"], { cwd })
+  execFileSync("git", ["add", ".honcho/config.json"], { cwd })
+
+  const s = await f.load(cwd)
+  expect([s.baseUrl, s.token, s.workspace, s.dashboardUrl]).toEqual(["https://api.honcho.dev", "global-key", "team", undefined])
+  expect(s.project?.refused).toBe("is tracked by git")
+  expect(s.project?.sets).toEqual(["workspace"])
+  expect(core.projectNotices(s).join("\n")).toContain("is tracked by git, so its server settings (baseUrl, apiKey, dashboardUrl) are ignored")
 })
 
 test("a project's dashboardUrl applies only to a server of its own", async () => {

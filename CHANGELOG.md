@@ -9,7 +9,7 @@
 
 ### Added
 
-- A project's `.honcho/config.json`, the file claude-honcho and codex-honcho read, sets that project's workspace, peers, server and key, shares one session across its chats (`sessionName`, or `sessionStrategy` `per-repo` / `per-directory`), and can turn memory (`enabled`) or saving (`saveMessages`) off there. `/honcho:import` sends each transcript where its project says.
+- A project's `.honcho/config.json`, the file claude-honcho and codex-honcho read, sets that project's workspace, peers, server and key, shares one session across its chats (`sessionName`, or `sessionStrategy` `per-repo` / `per-directory`), and can turn memory (`enabled`) or saving (`saveMessages`) off there. A file git tracks can't set the server or key, so a cloned repository can't redirect memory. `/honcho:import` sends each transcript where its project says.
 - `hosts.opencode.sessionStrategy` (`per-repo` or `per-directory`) shares sessions outside such projects.
 - A toast at launch says when memory is off: not signed in, sign-in expired, or only the Honcho CLI signed in.
 - `/honcho:status` and `honcho_status` link to the session: app.honcho.dev on Honcho Cloud, `dashboardUrl` on a self-hosted server.

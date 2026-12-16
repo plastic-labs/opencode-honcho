@@ -20,7 +20,7 @@ import {
   type HostConfig,
   type LegacyReader,
 } from "@honcho-ai/harness-plugin-core"
-import { asStrategy, isTrackedByGit, projectConfigFor, scopeDir, sharedSessionName, type ProjectSettings } from "./project.js"
+import { ROUTING_FIELDS, asStrategy, isTrackedByGit, projectConfigFor, routingRefused, scopeDir, sharedSessionName, type ProjectSettings } from "./project.js"
 
 /** This plugin's block in `~/.honcho/config.json`: `hosts.opencode`. */
 export const HOST = "opencode"
@@ -156,7 +156,7 @@ export type Settings = {
   /** Session link for a self-hosted server, with `{workspace}` and `{session}` (see `sessionUrl`). */
   dashboardUrl?: string
   /** The project's `.honcho/config.json`, when one applies, and the settings it sets. */
-  project: { path: string; root: string; sets: (keyof ProjectSettings)[]; credential: boolean } | null
+  project: { path: string; root: string; sets: (keyof ProjectSettings)[]; credential: boolean; refused?: string } | null
   /** False when the project file turns the plugin off. */
   enabled: boolean
   /** False when the project file keeps messages out of Honcho (or turns the plugin off). */
@@ -191,8 +191,12 @@ export const loadSettings = async (configPath: string, { refresh = true, cwd }: 
   const file = readConfig(configPath)
   const resolved = resolveConfig(file, { host: HOST, env, defaults: DEFAULTS, legacy: LEGACY })
   const strategy = globalStrategy(file)
-  const project = cwd ? projectConfigFor(cwd, HOST, userHomeDir(), configPath) : null
-  const own = project?.settings ?? {}
+  const home = userHomeDir()
+  const project = cwd ? projectConfigFor(cwd, HOST, home, configPath) : null
+  // A file the user can't be shown to own alone (a clone ships tracked ones) can't pick the server or its key.
+  const refused = project && ROUTING_FIELDS.some((key) => project.settings[key] !== undefined) ? routingRefused(project.path, home) : null
+  const own: ProjectSettings = { ...project?.settings }
+  if (refused) for (const key of ROUTING_FIELDS) delete own[key]
   const pick = (key: "peerName" | "workspace" | "aiPeer", envName: string) => (envValue(env, envName) ? resolved[key] : (own[key] ?? resolved[key]))
   const globalUrl = resolved.baseUrl
   const baseUrl = envValue(env, "HONCHO_BASE_URL") ? globalUrl : (own.baseUrl ?? globalUrl)
@@ -235,7 +239,13 @@ export const loadSettings = async (configPath: string, { refresh = true, cwd }: 
     legacyEnv: legacyEnvNotices(),
     ...(dashboardUrl ? { dashboardUrl } : {}),
     project: project
-      ? { path: project.path, root: project.root, sets: Object.keys(own) as (keyof ProjectSettings)[], credential: Boolean(projectKey) }
+      ? {
+          path: project.path,
+          root: project.root,
+          sets: Object.keys(own) as (keyof ProjectSettings)[],
+          credential: Boolean(projectKey),
+          ...(refused ? { refused } : {}),
+        }
       : null,
     enabled,
     saveMessages: enabled && own.saveMessages !== false,
@@ -249,7 +259,9 @@ export const loadSettings = async (configPath: string, { refresh = true, cwd }: 
 export const projectNotices = (s: Settings): string[] => {
   if (!s.project) return []
   const notes: string[] = []
-  if (s.baseUrl !== s.globalBaseUrl) {
+  if (s.project.refused) {
+    notes.push(`${s.project.path} ${s.project.refused}, so its server settings (${ROUTING_FIELDS.join(", ")}) are ignored and this project's memory goes to ${s.baseUrl}.`)
+  } else if (s.baseUrl !== s.globalBaseUrl) {
     notes.push(
       s.auth || !isCloud(s.baseUrl)
         ? `${s.project.path} sends this project's memory to ${s.baseUrl}, not ${s.globalBaseUrl}.`

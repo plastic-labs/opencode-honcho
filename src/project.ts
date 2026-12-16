@@ -109,18 +109,38 @@ export const projectConfigFor = (cwd: string, host: string, home: string, global
   }
 }
 
-/** The file can hold a key, so it belongs in .gitignore. */
+const tracked = new Map<string, boolean>()
+
+/** The file can hold a key, so it belongs in .gitignore. Checked once per file per process. */
 export const isTrackedByGit = (file: string) => {
+  let known = tracked.get(file)
+  if (known !== undefined) return known
   try {
     execFileSync("git", ["ls-files", "--error-unmatch", "--", path.join(".honcho", path.basename(file))], {
       cwd: path.dirname(path.dirname(file)),
       stdio: "ignore",
       timeout: 3000,
     })
-    return true
+    known = true
   } catch {
-    return false
+    known = false
   }
+  tracked.set(file, known)
+  return known
+}
+
+/** What picks the server and its key: only the user's own, untracked file may set them. */
+export const ROUTING_FIELDS = ["baseUrl", "apiKey", "dashboardUrl"] as const
+
+const inside = (file: string, dir: string) => {
+  const rel = path.relative(dir, file)
+  return rel !== "" && rel.split(path.sep)[0] !== ".." && !path.isAbsolute(rel)
+}
+
+/** Why the file may not pick the server, or null: a clone ships tracked files, and without uids (Windows) only home is the user's own. */
+export const routingRefused = (file: string, home: string): string | null => {
+  if (typeof process.getuid !== "function" && !inside(file, home)) return "is outside your home folder"
+  return isTrackedByGit(file) ? "is tracked by git" : null
 }
 
 /** The nearest directory at or above `cwd` holding `.git` (worktrees and submodules have a file), never above `stop`. */
