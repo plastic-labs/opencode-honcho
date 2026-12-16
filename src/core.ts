@@ -206,10 +206,7 @@ const savedBlock = (configPath: string): Record<string, unknown> => {
   return isRecord(hosts) && isRecord(hosts[HOST]) ? hosts[HOST] : {}
 }
 
-/**
- * 0.2.1 lowercased `workspace` and `aiPeer` (`HomeOpencode` was sent as `homeopencode`), and the upgrade keeps
- * the lowercase name so memory stays where it is. This says so for each one that was typed with capitals (#64).
- */
+/** Names 0.2.1 lowercased (`HomeOpencode` sent as `homeopencode`); the upgrade keeps them, so say why. */
 const lowercasedNotices = (before: Record<string, unknown>, after: Record<string, unknown>) =>
   (["workspace", "aiPeer"] as const).flatMap((field) => {
     const typed = before[field]
@@ -224,8 +221,7 @@ const lowercasedNotices = (before: Record<string, unknown>, after: Record<string
 /**
  * Write what opencode-honcho 0.2.1 was using into `hosts.opencode`, once, and drop the keys
  * this version no longer reads. Leaves the top level and other hosts' blocks alone. Returns
- * the settings it moved or removed (empty when the block is already current), and what the
- * user should hear about the move.
+ * the settings it moved or removed (empty when the block is already current) and notices.
  */
 export const migrateConfig = async (configPath: string): Promise<{ changed: string[]; notices: string[] }> => {
   try {

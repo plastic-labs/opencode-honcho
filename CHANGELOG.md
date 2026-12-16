@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- Workspace and `aiPeer` names are used as written (#64). 0.2.1 lowercased them, so `HomeOpencode` was sent as `homeopencode`; 0.3.0 already keeps capitals. Upgrading from 0.2.1 keeps the lowercase name so memory stays where it is, and now logs a warning saying so instead of changing the name silently.
+- Upgrading from 0.2.1 logs why a capitalised workspace or `aiPeer` became lowercase (0.2.1 sent it that way, so memory stays where it is) instead of changing it silently (#64).
 
 ## 0.3.0
 
