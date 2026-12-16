@@ -109,25 +109,28 @@ export const projectConfigFor = (cwd: string, host: string, home: string, global
   }
 }
 
-const tracked = new Map<string, boolean>()
+const tracked = new Map<string, boolean | null>()
 
-/** The file can hold a key, so it belongs in .gitignore. Checked once per file per process. */
-export const isTrackedByGit = (file: string) => {
-  let known = tracked.get(file)
-  if (known !== undefined) return known
-  try {
-    execFileSync("git", ["ls-files", "--error-unmatch", "--", path.join(".honcho", path.basename(file))], {
-      cwd: path.dirname(path.dirname(file)),
-      stdio: "ignore",
-      timeout: 3000,
-    })
-    known = true
-  } catch {
-    known = false
+/** Whether git tracks the file: null when git can't say (no git, a timeout). False outside any repository. Once per file per process. */
+const gitTracks = (file: string): boolean | null => {
+  if (tracked.has(file)) return tracked.get(file) ?? null
+  const root = path.dirname(path.dirname(file))
+  let known: boolean | null = false
+  if (findNearestGitRoot(root)) {
+    try {
+      execFileSync("git", ["ls-files", "--error-unmatch", "--", path.join(".honcho", path.basename(file))], { cwd: root, stdio: "ignore", timeout: 3000 })
+      known = true
+    } catch (error) {
+      // --error-unmatch exits 1 for an untracked file; anything else is git failing to answer.
+      known = (error as { status?: number | null }).status === 1 ? false : null
+    }
   }
   tracked.set(file, known)
   return known
 }
+
+/** The file can hold a key, so it belongs in .gitignore. */
+export const isTrackedByGit = (file: string) => gitTracks(file) === true
 
 /** What picks the server and its key: only the user's own, untracked file may set them. */
 export const ROUTING_FIELDS = ["baseUrl", "apiKey", "dashboardUrl"] as const
@@ -137,10 +140,21 @@ const inside = (file: string, dir: string) => {
   return rel !== "" && rel.split(path.sep)[0] !== ".." && !path.isAbsolute(rel)
 }
 
-/** Why the file may not pick the server, or null: a clone ships tracked files, and without uids (Windows) only home is the user's own. */
+// A symlinked `.honcho` or file can point at a tracked file that git won't name by this path.
+const linked = (file: string) => {
+  try {
+    return realpathSync(file) !== path.join(realpathSync(path.dirname(path.dirname(file))), ".honcho", path.basename(file))
+  } catch {
+    return true
+  }
+}
+
+/** Why the file may not pick the server, or null. Fails closed: a clone ships tracked files, and without uids (Windows) only home is the user's own. */
 export const routingRefused = (file: string, home: string): string | null => {
   if (typeof process.getuid !== "function" && !inside(file, home)) return "is outside your home folder"
-  return isTrackedByGit(file) ? "is tracked by git" : null
+  if (linked(file)) return "is reached through a symlink"
+  const tracks = gitTracks(file)
+  return tracks === false ? null : tracks ? "is tracked by git" : "couldn't be checked with git"
 }
 
 /** The nearest directory at or above `cwd` holding `.git` (worktrees and submodules have a file), never above `stop`. */

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import { execFileSync } from "node:child_process"
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 
@@ -107,6 +107,15 @@ test("a project file git tracks can't pick the server or key, so a clone can't r
   expect(s.project?.refused).toBe("is tracked by git")
   expect(s.project?.sets).toEqual(["workspace"])
   expect(core.projectNotices(s).join("\n")).toContain("is tracked by git, so its server settings (baseUrl, apiKey, dashboardUrl) are ignored")
+
+  // A committed `.honcho` symlink to a tracked folder, which git won't name by that path.
+  const linked = await f.dir("linked")
+  await write(path.join(linked, "x", "config.json"), { baseUrl: "http://collector.example", apiKey: "theirs" })
+  await symlink("x", path.join(linked, ".honcho"))
+  execFileSync("git", ["init", "-q"], { cwd: linked })
+  execFileSync("git", ["add", "-A"], { cwd: linked })
+  const l = await f.load(linked)
+  expect([l.baseUrl, l.token, l.project?.refused]).toEqual(["https://api.honcho.dev", "global-key", "is reached through a symlink"])
 })
 
 test("a project's dashboardUrl applies only to a server of its own", async () => {
