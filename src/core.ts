@@ -4,7 +4,6 @@ import { homedir, hostname } from "node:os"
 import path from "node:path"
 import { promisify } from "node:util"
 import {
-  CONFIG_SCHEMA_VERSION,
   DEFAULT_BASE_URL,
   configPath as sharedConfigPath,
   ensureFreshCredential,
@@ -23,14 +22,10 @@ import {
 /** This plugin's block in `~/.honcho/config.json`: `hosts.opencode`. */
 export const HOST = "opencode"
 
-/** A `hosts.opencode` block with `peerName` or `baseUrl`, which 0.2.1 never wrote there (see `LEGACY`). */
-const writtenForThisVersion = (block: Record<string, unknown>) => typeof block.peerName === "string" || typeof block.baseUrl === "string"
-
 /**
  * How opencode-honcho 0.2.1 and earlier read the file. Until `hosts.opencode` is migrated,
- * every read and write goes through it, so the plugin keeps the key, server and peer
- * (`user-<peerName>` unless `removeUserPrefix` was set) that the old version used, and the
- * workspace and aiPeer as written (0.2.1 lowercased them).
+ * every read and write goes through it, so the plugin keeps the key, server, workspace and
+ * peer (`user-<peerName>` unless `removeUserPrefix` was set) that the old version used.
  *
  * 0.2.1 kept `peerName` and `baseUrl` only at the top level and never read or wrote them under
  * `hosts.opencode`. A block that has either was written for this version (by hand from the
@@ -41,15 +36,11 @@ const writtenForThisVersion = (block: Record<string, unknown>) => typeof block.p
 export const LEGACY: LegacyReader = (file, host) => {
   const hosts = isRecord(file?.hosts) ? file.hosts : {}
   const block = isRecord(hosts[host]) ? hosts[host] : null
-  if (block && writtenForThisVersion(block)) {
+  if (block && (typeof block.peerName === "string" || typeof block.baseUrl === "string")) {
     const own = (key: string) => (typeof block[key] === "string" && block[key] !== "" ? (block[key] as string) : undefined)
     return { apiKey: own("apiKey"), peerName: own("peerName"), workspace: own("workspace"), aiPeer: own("aiPeer"), baseUrl: own("baseUrl") }
   }
-  // 0.2.1 lowercased `workspace` and `aiPeer`; Honcho ids allow capitals, so they move over as written (#64).
-  const typed = (key: string) =>
-    block && typeof block[key] === "string" && !block[key].includes("${") ? toHonchoId(block[key], "") || undefined : undefined
-  const old = opencodeHonchoReader(file, host)
-  return { ...old, workspace: typed("workspace") ?? old.workspace, aiPeer: typed("aiPeer") ?? old.aiPeer }
+  return opencodeHonchoReader(file, host)
 }
 
 export const DEFAULTS = { workspace: "opencode", aiPeer: "opencode" } as const
@@ -215,36 +206,32 @@ const savedBlock = (configPath: string): Record<string, unknown> => {
   return isRecord(hosts) && isRecord(hosts[HOST]) ? hosts[HOST] : {}
 }
 
-const isMigrated = (block: Record<string, unknown>) =>
-  typeof block.schemaVersion === "number" && block.schemaVersion >= CONFIG_SCHEMA_VERSION
-
 /**
- * 0.2.1 lowercased `workspace` and `aiPeer`, so `HomeOpencode` saved memory to `homeopencode`. The upgrade
- * moves them over as written (#64); this says where what was saved before is, for each one with capitals.
+ * 0.2.1 lowercased `workspace` and `aiPeer` (`HomeOpencode` was sent as `homeopencode`), and the upgrade keeps
+ * the lowercase name so memory stays where it is. This says so for each one that was typed with capitals (#64).
  */
-const lowercasedNotices = (block: Record<string, unknown>) =>
+const lowercasedNotices = (before: Record<string, unknown>, after: Record<string, unknown>) =>
   (["workspace", "aiPeer"] as const).flatMap((field) => {
-    const value = typeof block[field] === "string" ? toHonchoId(block[field] as string, "") : ""
-    const old = value.toLowerCase()
-    if (value === old) return []
+    const typed = before[field]
+    const wanted = typeof typed === "string" && !typed.includes("${") ? toHonchoId(typed, "") : ""
+    const kept = after[field]
+    if (!wanted || wanted === kept || wanted.toLowerCase() !== kept) return []
     return [
-      `Versions before 0.3.0 lowercased ${field} "${value}" to "${old}". It is now used as written, so what was saved before this upgrade is under "${old}"; set ${field} in hosts.${HOST} to "${old}" to keep using that.`,
+      `opencode-honcho 0.2.1 used ${field} "${wanted}" as "${kept}", so hosts.${HOST} now says "${kept}" and your memory stays where it is. To use "${wanted}" instead, set ${field} to it; it won't have what was saved under "${kept}".`,
     ]
   })
 
 /**
  * Write what opencode-honcho 0.2.1 was using into `hosts.opencode`, once, and drop the keys
  * this version no longer reads. Leaves the top level and other hosts' blocks alone. Returns
- * the settings it moved or removed (empty when the block is already current), and notices
- * for the user when this call migrated the block.
+ * the settings it moved or removed (empty when the block is already current), and what the
+ * user should hear about the move.
  */
 export const migrateConfig = async (configPath: string): Promise<{ changed: string[]; notices: string[] }> => {
   try {
     const before = savedBlock(configPath)
     const changed = await migrateHost(configPath, HOST, DEAD_HOST_KEYS, LEGACY)
-    const after = savedBlock(configPath)
-    const fromV021 = !isMigrated(before) && !writtenForThisVersion(before) && isMigrated(after)
-    return { changed, notices: fromV021 ? lowercasedNotices(after) : [] }
+    return { changed, notices: lowercasedNotices(before, savedBlock(configPath)) }
   } catch {
     // Never block a session on this; the next start tries again.
     return { changed: [], notices: [] }
