@@ -184,3 +184,29 @@ test("a hosts.opencode block written as the README shows, with no schemaVersion,
   assert.equal(s.peerName, "sam")
   assert.equal(s.baseUrl, "http://127.0.0.1:8000")
 })
+
+test("the launch toast says why memory is off, and nothing when it is on", async () => {
+  const { mkdtemp, writeFile } = await import("node:fs/promises")
+  const os = await import("node:os")
+  const path = await import("node:path")
+  const dir = await mkdtemp(path.join(os.tmpdir(), "honcho-launch-"))
+  const empty = path.join(dir, "empty.json")
+  const cli = path.join(dir, "cli.json")
+  await writeFile(empty, "{}")
+  await writeFile(cli, JSON.stringify({ hosts: { "honcho-cli": { oauth: { accessToken: "t" } } } }))
+  const base = { configPath: empty, peerName: "sam", aiPeer: "opencode", baseUrl: "https://api.honcho.dev", configured: true, auth: { source: "apiKey" } }
+  const cases = [
+    ["signed in", base, undefined],
+    ["sign-in refreshes later", { ...base, auth: { source: "oauth", expired: true, error: "network" } }, undefined],
+    ["sign-in rejected", { ...base, auth: { source: "oauth", reauthRequired: true } }, /sign-in has expired/],
+    ["sign-in expired, no refresh", { ...base, auth: { source: "oauth", expired: true } }, /sign-in has expired/],
+    ["no credential", { ...base, configured: false, auth: null }, /memory is off for OpenCode/],
+    ["only the CLI signed in", { ...base, configPath: cli, configured: false, auth: null }, /OpenCode needs its own sign-in/],
+    ["same peer twice", { ...base, configured: false, aiPeer: "sam" }, /peerName and aiPeer are both "sam"/],
+  ]
+  for (const [name, s, expected] of cases) {
+    const notice = __testing.launchNotice(s)
+    if (expected) assert.match(notice ?? "", expected, name)
+    else assert.equal(notice, undefined, name)
+  }
+})

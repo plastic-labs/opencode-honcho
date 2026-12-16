@@ -1,7 +1,7 @@
 import type { Plugin as PluginV2 } from "@opencode/plugin/tui"
 import type { KeymapCommand as TuiKeymapCommand } from "@opencode/plugin/tui/context"
 import { transcriptSourceFromV2Client } from "../import.js"
-import { COMMANDS, runGuarded } from "./commands.js"
+import { COMMANDS, notifyAtLaunch, runGuarded } from "./commands.js"
 import type { Dialogs, TuiSession } from "./dialogs.js"
 
 type TuiContext = PluginV2.Context
@@ -36,4 +36,5 @@ export const setup = async (context: TuiContext) => {
       return undefined
     },
   })
+  void notifyAtLaunch((message) => context.ui.toast.show({ variant: "warning", title: "Honcho", message, duration: 10_000 }))
 }

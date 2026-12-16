@@ -44,6 +44,37 @@ const hostBlock = (configPath: string): Record<string, unknown> => {
   return isRecord(hosts[HOST]) ? hosts[HOST] : {}
 }
 
+/** The honcho CLI's own browser sign-in, which OpenCode can't use. */
+const hasCliOnlySignIn = (file: Record<string, unknown>) => {
+  const grant = (v: unknown) => isRecord(v) && typeof v.accessToken === "string" && v.accessToken !== ""
+  const hosts = isRecord(file.hosts) ? file.hosts : {}
+  return grant(file.oauth) || (isRecord(hosts["honcho-cli"]) && grant(hosts["honcho-cli"].oauth))
+}
+
+/** Why memory is off, for a toast at launch; undefined when it is on. */
+export const launchNotice = (s: Settings): string | undefined => {
+  const auth = s.auth
+  if (auth?.source === "oauth" && (auth.reauthRequired || (auth.expired && !auth.error))) {
+    return "Your Honcho sign-in has expired, so nothing is being saved. Run /honcho:login to sign in again."
+  }
+  if (s.configured) return undefined
+  if (auth || !isCloud(s.baseUrl)) return `peerName and aiPeer are both "${s.peerName}", so nothing is being saved. Set different values with /honcho:config.`
+  if (hasCliOnlySignIn(readConfig(s.configPath))) {
+    return "The Honcho CLI is signed in, but OpenCode needs its own sign-in. Run /honcho:login."
+  }
+  return "Honcho memory is off for OpenCode. Run /honcho:login, or /honcho:setup to use an API key."
+}
+
+/** Shows `launchNotice` when the TUI starts, so memory never stops without the user seeing why. */
+export const notifyAtLaunch = async (toast: (message: string) => void) => {
+  try {
+    const message = launchNotice(await currentSettings(true))
+    if (message) toast(message)
+  } catch {
+    // Never block the TUI; /honcho:status still says what's wrong.
+  }
+}
+
 export const describeAuth = (s: Pick<Settings, "auth" | "baseUrl">) => {
   const auth = s.auth
   if (!auth) return isCloud(s.baseUrl) ? "not signed in" : "none (self-hosted without auth)"
