@@ -22,6 +22,8 @@ export type ProjectSettings = {
   enabled?: boolean
   /** `false` keeps the project's messages out of Honcho, live and on import. */
   saveMessages?: boolean
+  /** `true` skips subagent sessions entirely: no save or import, and no Honcho tools there. */
+  skipSubagents?: boolean
 }
 
 export type ProjectConfig = {
@@ -61,6 +63,7 @@ export const readProjectSettings = (file: unknown, host: string): ProjectSetting
     splitSubmodules: bool(pick("splitSubmodules")),
     enabled: bool(pick("enabled")),
     saveMessages: bool(pick("saveMessages")),
+    skipSubagents: bool(pick("skipSubagents")),
   }
   for (const key of Object.keys(settings) as (keyof ProjectSettings)[]) {
     if (settings[key] === undefined) delete settings[key]

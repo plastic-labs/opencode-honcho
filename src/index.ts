@@ -342,11 +342,12 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
 
   // ---- sessions ----
 
-  // Subagent session → its parent. Its prompts are the parent agent's, saved labeled; it gets no peer card.
+  // Subagent session → its parent. By default its prompts are saved labeled, unless skipSubagents is on.
   const parentSessions = new Map<string, string>()
   const promptedSessions = new Set<string>()
   // Sessions this process saw created: a child's first prompt here is its handoff, even into a shared session.
   const createdSessions = new Set<string>()
+  const skipSubagent = async (sessionID: string) => parentSessions.has(sessionID) && (await settings(sessionID)).skipSubagents
   const commandPrompts = new Map<string, number>()
   const runtimes = new Map<string, Promise<SessionRuntime>>()
   // Keys that can't add sessions to scopes (not workspace-level), by server: their later sessions skip scopes.
@@ -409,6 +410,7 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
     if (!sessionID) return fallback
     const s = await settings(sessionID)
     if (!s.configured || !s.enabled || (saving && !s.saveMessages)) return fallback
+    if (s.skipSubagents && parentSessions.has(sessionID)) return fallback
     try {
       const runtime = await runtimeFor(s, sessionID)
       refreshClient(runtime.honcho, s.token, telemetryFor(sessionID))
@@ -446,9 +448,10 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
     // Best effort, never blocks, attempted even when Honcho is not configured.
     void ensureHonchoSkillInstalled()
     if (!noteSession(sessionID, directory, parentID)) return
-    createdSessions.add(sessionID)
     const s = await settings(sessionID)
     if (!s.configured || !s.enabled) return
+    if (s.skipSubagents && parentSessions.has(sessionID)) return
+    createdSessions.add(sessionID)
     try {
       const runtime = await runtimeFor(s, sessionID)
       await log("info", "Honcho session opened.", {
@@ -495,7 +498,7 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
     return { subagent: true, parent_session_id: parent, ...(handoff ? { handoff: true } : {}) }
   }
 
-  /** Save a user turn. Slash commands and their expansions are skipped; a subagent's prompts are labeled. */
+  /** Save a user turn. Slash commands and their expansions are skipped; subagent sessions are skipped when configured. */
   const captureUserPrompt = async (
     sessionID: string,
     text: string,
@@ -666,6 +669,7 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
       peerName: s.peerName,
       suggestedPeerName: suggestPeerName(readConfig(configPath)),
       aiPeer: s.aiPeer,
+      skipSubagents: s.skipSubagents,
       auth: s.auth
         ? {
             source: s.auth.source,
@@ -924,6 +928,7 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
   return {
     configPath,
     log,
+    skipSubagent,
     setHostVersion,
     rememberHostVersion,
     rememberSessionModel,
@@ -958,6 +963,22 @@ export const createHonchoRuntimePlugin =
   ({ configPath }: RuntimePluginOptions = {}): Plugin =>
   async (pluginInput) => {
     const core = createHonchoCore(hostFromPluginInput(pluginInput), configPath)
+    const learned = new Set<string>()
+    // 1.x only tells us a session's parent on session.created, which resumed sessions miss. Look it up once.
+    const learnSession = async (sessionID: string | undefined | null) => {
+      if (!sessionID) return true
+      if (learned.has(sessionID)) return true
+      try {
+        const response = await pluginInput.client.session.get({ path: { id: sessionID }, query: { directory: pluginInput.directory } })
+        const info = response?.data
+        if (!info) return false
+        learned.add(sessionID)
+        core.noteSession(sessionID, info.directory ?? null, info.parentID ?? null)
+        return true
+      } catch {
+        return false
+      }
+    }
 
     return {
       event: async ({ event }) => {
@@ -965,13 +986,17 @@ export const createHonchoRuntimePlugin =
         core.rememberHostVersion(event)
         if (event.type === "session.created") {
           const info = event.properties.info
+          learned.add(info.id)
           await core.sessionCreated(info.id, info.directory, info.parentID)
           return
         }
         if (event.type === "session.deleted") {
+          learned.delete(event.properties.info.id)
           core.forgetSession(event.properties.info.id)
           return
         }
+        const sessionID = extractSessionId(payload)
+        if (sessionID && !(await learnSession(sessionID))) return
         if (event.type === "message.part.updated") {
           core.trackAssistantPart(payload)
           return
@@ -979,7 +1004,7 @@ export const createHonchoRuntimePlugin =
         if (event.type === "message.updated") {
           // The assistant message names the model that actually answered.
           const info = isRecord(event.properties.info) ? event.properties.info : undefined
-          core.rememberSessionModel(extractSessionId(payload), extractModelId(info))
+          core.rememberSessionModel(sessionID, extractModelId(info))
           await core.captureAssistantEvent(payload)
         }
       },
@@ -988,6 +1013,7 @@ export const createHonchoRuntimePlugin =
         core.markCommand(input.sessionID)
       },
       "chat.message": async (input, output) => {
+        if (!(await learnSession(input.sessionID))) return
         // output.message.model is always the resolved model; input.model is only set when
         // the caller named one explicitly.
         core.rememberSessionModel(
@@ -1003,7 +1029,7 @@ export const createHonchoRuntimePlugin =
         )
       },
       "experimental.chat.system.transform": async (input, output) => {
-        if (!input.sessionID) return
+        if (!input.sessionID || !(await learnSession(input.sessionID))) return
         const block = await core.sessionStartBlock(input.sessionID)
         if (!block) return
         output.system = output.system || []
@@ -1016,6 +1042,8 @@ export const createHonchoRuntimePlugin =
             description: spec.description,
             args: spec.args,
             async execute(args: unknown, context: { sessionID: string }) {
+              if (!(await learnSession(context.sessionID))) return "Honcho memory is unavailable because this session could not be read."
+              if (await core.skipSubagent(context.sessionID)) return "Honcho memory is disabled in subagent sessions."
               return spec.execute(args as Record<string, unknown>, context.sessionID)
             },
           } satisfies Parameters<typeof tool>[0],

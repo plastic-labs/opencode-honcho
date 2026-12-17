@@ -60,6 +60,8 @@ export type ImportTarget = {
   sharedSession?: string | null
   /** The directory whose repository names the repo scope; unset for the transcript's own. */
   scopeDir?: string
+  /** A project that sets skipSubagents leaves subagent sessions out of import. */
+  skipSubagents?: boolean
 }
 
 /** A transcript's target from its directory: "off" when its project keeps messages out of Honcho, null without a credential. */
@@ -109,9 +111,10 @@ type ImportState = {
   imported: Record<string, number>
 }
 
-/** Skip reasons for a transcript whose project keeps messages out, or has no credential. */
+/** Skip reasons for a transcript whose project keeps messages out, has no credential, or turns subagents off. */
 export const PROJECT_OFF = "its project's .honcho/config.json keeps messages out of Honcho"
 export const NO_CREDENTIAL = "no Honcho credential for its project"
+export const SUBAGENTS_SKIPPED = "subagent sessions are skipped for its project"
 
 const IMPORT_STATE_FILE_NAME = "opencode-import-state.json"
 const IMPORT_SOURCE = "opencode-sdk"
@@ -309,8 +312,10 @@ export type PlanImportOptions = {
   route?: ImportRoute
   statePath?: string
   days?: number
-  /** Defaults to true: subagent sessions are imported, their prompts labeled as live capture does. */
+  /** Defaults to true: subagent sessions are imported with labels, unless skipSubagents is set. */
   includeSubagents?: boolean
+  /** Fallback when no route is given or the target leaves skipSubagents unset. A target's value wins. */
+  skipSubagents?: boolean
   /** Import sessions the state file marks as already imported, and sessions whose Honcho messages
    *  carry no message id (older versions). Messages Honcho has by id are still never sent twice. */
   force?: boolean
@@ -332,6 +337,24 @@ export const planOpenCodeImport = async (options: PlanImportOptions): Promise<Im
     const routed = options.route ? await options.route(row.directory) : undefined
     const target = routed && routed !== "off" ? routed : undefined
     const workspaceId = target?.workspaceId ?? options.workspaceId
+    // A project that sets skipSubagents keeps subagent sessions out of import, as live capture does.
+    if (row.parentID && routed !== "off" && routed !== null && (target?.skipSubagents ?? options.skipSubagents)) {
+      sessions.push({
+        id: row.id,
+        title: row.title,
+        directory: row.directory,
+        workspaceId,
+        honchoSessionKey: target?.sharedSession || honchoSessionId(row.id),
+        timeUpdated: row.timeUpdated,
+        parentID: row.parentID,
+        messageCount: 0,
+        alreadyImported: false,
+        skippedReason: SUBAGENTS_SKIPPED,
+        messages: [],
+        ...(target ? { target } : {}),
+      })
+      continue
+    }
     const messages = routed === "off" || routed === null ? [] : await source.readTranscript(row.id)
     const alreadyImported = state.imported[importStateKey(workspaceId, row.id)] === row.timeUpdated
     const skippedReason =

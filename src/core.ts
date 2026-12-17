@@ -161,6 +161,8 @@ export type Settings = {
   enabled: boolean
   /** False when the project file keeps messages out of Honcho (or turns the plugin off). */
   saveMessages: boolean
+  /** True when subagent sessions should not be saved or imported and their Honcho tools are off. */
+  skipSubagents: boolean
   /** The Honcho session every chat here shares, or null for one per chat. */
   sharedSession: string | null
   /** The directory whose repository names the repo scope. */
@@ -226,6 +228,7 @@ export const loadSettings = async (configPath: string, { refresh = true, cwd }: 
   const dashboardUrl = isCloud(baseUrl) ? undefined : same ? globalLink : own.baseUrl === baseUrl ? own.dashboardUrl : undefined
   const shared = cwd ? sharedSessionName(project, cwd, strategy) : null
   const enabled = own.enabled !== false
+  const skipSubagents = own.skipSubagents ?? ((block as Record<string, unknown>).skipSubagents === true)
   return {
     configPath,
     peerName,
@@ -249,6 +252,7 @@ export const loadSettings = async (configPath: string, { refresh = true, cwd }: 
       : null,
     enabled,
     saveMessages: enabled && own.saveMessages !== false,
+    skipSubagents,
     sharedSession: shared ? sessionSlug(shared) : null,
     ...(cwd ? { scopeDir: scopeDir(project, cwd, strategy) } : {}),
     globalBaseUrl: globalUrl,

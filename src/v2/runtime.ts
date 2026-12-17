@@ -110,6 +110,7 @@ export const setup = async (ctx: PluginContext) => {
     // Length only: prompt text can hold credentials, and skipped prompts reach this line too.
     if (trace) await core.log("debug", "prompt", { sessionId: event.sessionID, metadata: event.metadata ?? null, chars: text.length })
     if (!(await learnSession(event.sessionID))) return
+    if (await core.skipSubagent(event.sessionID)) return
     if (isGeneratedPrompt(event.metadata) || isCommandExpansion(text)) {
       await core.log("debug", "Honcho skipped a generated or slash command prompt.", { sessionId: event.sessionID })
       return
@@ -134,7 +135,9 @@ export const setup = async (ctx: PluginContext) => {
         input: z.object(spec.args),
         options: { codemode: false },
         execute: async (input, context) => ({
-          content: await spec.execute(isRecord(input) ? input : {}, context.sessionID),
+          content: (await core.skipSubagent(context.sessionID))
+            ? "Honcho memory is disabled in subagent sessions."
+            : await spec.execute(isRecord(input) ? input : {}, context.sessionID),
         }),
       })
     }
@@ -156,6 +159,8 @@ export const setup = async (ctx: PluginContext) => {
       })
     }
     if (!owned) return
+    // Assistant and execution events can be the first seen after a reload; classify their session first.
+    if (event.type !== "session.created" && event.type !== "session.deleted" && !(await learnSession(sessionID))) return
     switch (event.type) {
       case "session.created": {
         seen.add(sessionID)

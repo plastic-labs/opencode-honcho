@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `skipSubagents` setting in `hosts.opencode` or a project's `.honcho/config.json` leaves subagent sessions out of Honcho: their messages are not saved or imported and `honcho_*` tools are disabled there. Defaults to `false`, keeping the labeled behavior from 0.3.1. A project's `true` or `false` overrides the global value.
+
 ## 0.3.1
 
 ### Changed

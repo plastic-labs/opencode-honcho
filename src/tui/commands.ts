@@ -10,7 +10,7 @@ import {
   suggestPeerName,
 } from "@honcho-ai/harness-plugin-core"
 import { OAUTH_CLIENT_ID, createHonchoClient } from "../honcho-client.js"
-import { NO_CREDENTIAL, PROJECT_OFF, executeOpenCodeImport, planOpenCodeImport, type ImportRoute, type ImportTarget } from "../import.js"
+import { NO_CREDENTIAL, PROJECT_OFF, SUBAGENTS_SKIPPED, executeOpenCodeImport, planOpenCodeImport, type ImportRoute, type ImportTarget } from "../import.js"
 import {
   HOST,
   HOST_FIELDS,
@@ -103,6 +103,7 @@ export const statusMessage = (s: Settings, live: { openCodeSessionId?: string } 
     `Workspace: ${s.workspace}${s.legacyEnv.some((n) => n.startsWith("HONCHO_WORKSPACE_ID=")) ? " (from HONCHO_WORKSPACE_ID; the new name is HONCHO_WORKSPACE)" : ""}`,
     `Peer name: ${s.peerName}`,
     `AI peer: ${s.aiPeer}`,
+    `Subagents: ${s.skipSubagents ? "skipped" : "saved with labels"}`,
     ...(live.openCodeSessionId ? sessionLines(s, honchoSessionFor(s, live.openCodeSessionId)) : []),
     ...(s.sharedSession && !live.openCodeSessionId ? [`Shared Honcho session: ${s.sharedSession}`] : []),
     `Config: hosts.${HOST} in ${s.configPath}`,
@@ -128,6 +129,7 @@ export const settingsMessage = (configPath: string) => {
     `aiPeer: ${show("aiPeer")}`,
     `baseUrl: ${typeof block.baseUrl === "string" && block.baseUrl ? block.baseUrl : `(Honcho Cloud, ${DEFAULT_BASE_URL})`}`,
     `dashboardUrl: ${show("dashboardUrl")}`,
+    `skipSubagents: ${typeof block.skipSubagents === "boolean" ? String(block.skipSubagents) : "(default false)"}`,
   ].join("\n")
 }
 
@@ -335,7 +337,7 @@ export const importRoute = (configPath: string): ImportRoute => {
     const key = [s.baseUrl, s.workspace, s.token].join("\u0000")
     let honcho = clients.get(key)
     if (!honcho) clients.set(key, (honcho = createHonchoClient({ apiKey: s.token, baseUrl: s.baseUrl, workspaceId: s.workspace })))
-    return { honcho, workspaceId: s.workspace, userPeerId: s.peerName, agentPeerId: s.aiPeer, sharedSession: s.sharedSession, scopeDir: s.scopeDir }
+    return { honcho, workspaceId: s.workspace, userPeerId: s.peerName, agentPeerId: s.aiPeer, sharedSession: s.sharedSession, scopeDir: s.scopeDir, skipSubagents: s.skipSubagents }
   }
   return (directory) => {
     let target = targets.get(directory)
@@ -353,6 +355,7 @@ const formatImportPreview = (plan: Awaited<ReturnType<typeof planOpenCodeImport>
     `Already imported: ${plan.alreadyImportedCount}`,
     `Skipped empty: ${count("no text messages")}`,
     ...(count(PROJECT_OFF) ? [`Skipped, their project's .honcho/config.json keeps messages out: ${count(PROJECT_OFF)}`] : []),
+    ...(count(SUBAGENTS_SKIPPED) ? [`Skipped, subagents are off in their project: ${count(SUBAGENTS_SKIPPED)}`] : []),
     ...(count(NO_CREDENTIAL) ? [`Skipped, no Honcho credential for their project: ${count(NO_CREDENTIAL)}`] : []),
     "",
   ]
@@ -377,7 +380,7 @@ export const runImport = async (session: TuiSession) => {
   const route = importRoute(s.configPath)
   let plan: Awaited<ReturnType<typeof planOpenCodeImport>>
   try {
-    plan = await planOpenCodeImport({ source: session.transcripts, workspaceId: s.workspace, route })
+    plan = await planOpenCodeImport({ source: session.transcripts, workspaceId: s.workspace, route, skipSubagents: s.skipSubagents })
   } catch (error) {
     await session.dialogs.alert({
       title: "Honcho import",
@@ -410,6 +413,7 @@ export const runImport = async (session: TuiSession) => {
       source: session.transcripts,
       workspaceId: s.workspace,
       route,
+      skipSubagents: s.skipSubagents,
       honcho,
       userPeerId: s.peerName,
       agentPeerId: s.aiPeer,

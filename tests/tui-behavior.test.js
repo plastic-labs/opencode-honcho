@@ -208,6 +208,18 @@ test("status and log name the old variable while it supplies the workspace", asy
   })
 })
 
+test("status and settings show skipSubagents", async () => {
+  const on = await envFixture({ hosts: { opencode: { schemaVersion: 2, apiKey: "key", peerName: "sam", skipSubagents: true } } })
+  const s = await on.core.loadSettings(on.configPath, { refresh: false })
+  assert.match(__testing.statusMessage(s), /Subagents: skipped/)
+  assert.match(__testing.settingsMessage(on.configPath), /skipSubagents: true/)
+
+  const off = await envFixture({ hosts: { opencode: { schemaVersion: 2, apiKey: "key", peerName: "sam" } } })
+  const o = await off.core.loadSettings(off.configPath, { refresh: false })
+  assert.match(__testing.statusMessage(o), /Subagents: saved with labels/)
+  assert.match(__testing.settingsMessage(off.configPath), /skipSubagents: \(default false\)/)
+})
+
 test("a hosts.opencode block written as the README shows, with no schemaVersion, is taken as written", async () => {
   const { mkdtemp, readFile, writeFile } = await import("node:fs/promises")
   const { tmpdir } = await import("node:os")
