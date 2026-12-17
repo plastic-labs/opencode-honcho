@@ -293,4 +293,78 @@ describe("OpenCode 2 session classification", () => {
       if (saved.url !== undefined) process.env.HONCHO_BASE_URL = saved.url
     }
   })
+
+  test("skipSubagents ignores a subagent's session and disables its tools while the parent still saves", async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), "honcho-v2-"))
+    const configPath = path.join(home, "config.json")
+    await writeFile(configPath, JSON.stringify({ hosts: { opencode: { apiKey: "test-key", peerName: "wire", skipSubagents: true } } }))
+    const saved = { key: process.env.HONCHO_API_KEY, url: process.env.HONCHO_BASE_URL }
+    delete process.env.HONCHO_API_KEY
+    delete process.env.HONCHO_BASE_URL
+    const realFetch = globalThis.fetch
+    const realError = console.error
+    const requests = []
+    globalThis.fetch = async (url, init = {}) => {
+      const { pathname } = new URL(String(url))
+      const body = typeof init.body === "string" ? JSON.parse(init.body) : {}
+      requests.push({ pathname, body })
+      const payload = pathname.endsWith("/card")
+        ? { peer_card: ["Likes tea"] }
+        : pathname.endsWith("/list")
+          ? { items: [], total: 0, page: 1, size: 1, pages: 0 }
+          : pathname.endsWith("/messages")
+            ? body.messages.map((m, i) => ({ id: `m${i}`, content: m.content, peer_id: m.peer_id, session_id: "s", workspace_id: "w", metadata: {}, created_at: new Date(0).toISOString(), token_count: 1 }))
+            : { id: body.id, metadata: {}, configuration: {}, created_at: new Date(0).toISOString(), is_active: true }
+      return new Response(JSON.stringify(payload), { headers: { "content-type": "application/json" } })
+    }
+    console.error = () => {}
+    try {
+      const { ctx, hooks, find, sessionInfo, tools, emit } = fakeContext()
+      ctx.options = { configPath }
+      const cleanup = await (await import("../dist/server.js")).default.setup(ctx)
+      const context = find(hooks.session, "context")
+      const prompt = find(hooks.session, "prompt")
+      const request = (sessionID) => ({ sessionID, agent: "build", model: { providerID: "anthropic", id: "claude" }, system: [], messages: [], options: {}, tools: {} })
+      const typed = (sessionID, text) => ({ sessionID, prompt: { text }, metadata: undefined })
+
+      sessionInfo.set("ses_child", { location: { directory: ctx.location.directory }, parentID: "ses_parent" })
+      const child = request("ses_child")
+      await context(child)
+      expect(child.system).toEqual([])
+      await prompt(typed("ses_child", "Search the repo for TODOs and report back."))
+      const statusTool = tools.find((tool) => tool.name === "honcho_status")
+      expect((await statusTool.execute({}, { sessionID: "ses_child" })).content).toBe("Honcho memory is disabled in subagent sessions.")
+      await emit("session.text.ended", { sessionID: "ses_child", assistantMessageID: "msg_child", text: "Child reply." }, ctx.location.directory)
+      await emit("session.step.ended", { sessionID: "ses_child", assistantMessageID: "msg_child" }, ctx.location.directory)
+
+      // A child created through session.created stays skipped too.
+      await emit(
+        "session.created",
+        { sessionID: "ses_event_child", parentID: "ses_parent", location: { directory: ctx.location.directory } },
+        ctx.location.directory,
+      )
+      await prompt(typed("ses_event_child", "Created child prompt."))
+
+      // An assistant event seen before any prompt/context still learns the parent and saves nothing.
+      sessionInfo.set("ses_late_child", { location: { directory: ctx.location.directory }, parentID: "ses_parent" })
+      await emit("session.text.ended", { sessionID: "ses_late_child", assistantMessageID: "msg_late", text: "Late child reply." }, ctx.location.directory)
+      await emit("session.step.ended", { sessionID: "ses_late_child", assistantMessageID: "msg_late" }, ctx.location.directory)
+
+      const parent = request("ses_parent")
+      await context(parent)
+      expect(parent.system).toHaveLength(1)
+      expect(parent.system[0].text).toContain("Profile: Likes tea")
+      await prompt(typed("ses_parent", "Check this yourself."))
+
+      await cleanup()
+      const messages = requests.filter((r) => r.pathname.endsWith("/messages")).flatMap((r) => r.body.messages)
+      expect(messages.map((m) => m.content)).toEqual(["Check this yourself."])
+      expect(messages.map((m) => m.metadata)).toMatchObject([{ source: "opencode" }])
+    } finally {
+      globalThis.fetch = realFetch
+      console.error = realError
+      if (saved.key !== undefined) process.env.HONCHO_API_KEY = saved.key
+      if (saved.url !== undefined) process.env.HONCHO_BASE_URL = saved.url
+    }
+  })
 })

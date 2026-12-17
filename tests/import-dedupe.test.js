@@ -171,6 +171,43 @@ test("a subagent's session imports with its prompts labeled, and handoff on the 
   ])
 })
 
+test("skipSubagents leaves a subagent's session out of import", async () => {
+  const at = Date.now()
+  const client = {
+    session: {
+      list: async () => ({
+        data: [{ id: "child", title: "child", parentID: "parent", projectID: "p", location: { directory: os.tmpdir() }, time: { created: 1, updated: at } }],
+        cursor: {},
+      }),
+    },
+    message: { list: async () => ({ data: [user("u1", "find the bug", at), reply("a1", "found it", at + 1)], cursor: {} }) },
+  }
+  const honcho = fakeHoncho()
+  const target = { honcho, workspaceId: "ws", userPeerId: "user", agentPeerId: "opencode", skipSubagents: true }
+  const result = await run(honcho, client, await statePath(), { route: async () => target })
+
+  expect(result.errors).toEqual([])
+  expect(result.skippedCount).toBe(1)
+  expect(result.uploadedSessions).toBe(0)
+  expect(result.uploadedMessages).toBe(0)
+  expect(result.sessions[0].skippedReason).toMatch(/subagent/)
+  expect(honcho.store.get("child")).toBeUndefined()
+
+  // Without a route, the explicit option still applies.
+  const directHoncho = fakeHoncho()
+  const direct = await run(directHoncho, client, await statePath(), { skipSubagents: true })
+  expect([direct.skippedCount, direct.uploadedSessions, direct.uploadedMessages]).toEqual([1, 0, 0])
+  expect(directHoncho.store.get("child")).toBeUndefined()
+
+  // A project target's explicit false overrides the fallback.
+  const keptHoncho = fakeHoncho()
+  const kept = await run(keptHoncho, client, await statePath(), {
+    skipSubagents: true,
+    route: async () => ({ honcho: keptHoncho, workspaceId: "ws", userPeerId: "user", agentPeerId: "opencode", skipSubagents: false }),
+  })
+  expect(kept.uploadedMessages).toBe(2)
+})
+
 test("a project's shared session imports every transcript, though other tools' messages there carry no OpenCode id", async () => {
   const at = Date.now()
   const client = {

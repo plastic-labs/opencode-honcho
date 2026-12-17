@@ -43,7 +43,7 @@ If your shell cannot find `opencode`, restart your shell or source your shell co
 
 ## What You Get
 
-- **Every message saved** - Each OpenCode session is one Honcho session, named after the OpenCode session id, unless chats share one (see [Project settings](#project-settings)). Every user and assistant message is saved; long ones are split into `[Part i/N]` messages, never truncated. Slash commands and harness-injected text are skipped. A subagent's session is saved too, its prompts labeled `subagent` and `parent_session_id`, plus `handoff` on the one that started it
+- **Every message saved** - Each OpenCode session is one Honcho session, named after the OpenCode session id, unless chats share one (see [Project settings](#project-settings)). Every user and assistant message is saved; long ones are split into `[Part i/N]` messages, never truncated. Slash commands and harness-injected text are skipped. A subagent's session is saved too, its prompts labeled `subagent` and `parent_session_id`, plus `handoff` on the one that started it. Set `skipSubagents: true` to leave subagent sessions out of Honcho entirely
 - **Scopes** - A new session joins two scopes: its git repository (worktrees share the repository's scope) and your machine's short hostname
 - **Your profile at session start** - The memory directives and your peer card are added to the system prompt once per session. Nothing is fetched or injected per turn
 - **Recall on demand** - The model calls `honcho_chat` to ask about you, optionally limited to a scope or widened to the whole workspace
@@ -76,6 +76,7 @@ The plugin keeps its settings in one block, `hosts.opencode`, in `~/.honcho/conf
       "baseUrl": "http://127.0.0.1:8000", // self-hosted only; omit for Honcho Cloud
       "dashboardUrl": "http://127.0.0.1:3000/sessions/{session}", // self-hosted only
       "sessionStrategy": "per-repo", // optional: chats in a repository share one session
+      "skipSubagents": true, // optional: leave subagent sessions out of Honcho entirely
       "schemaVersion": 2
     }
   }
@@ -91,6 +92,7 @@ The plugin keeps its settings in one block, `hosts.opencode`, in `~/.honcho/conf
 | `baseUrl` | Honcho Cloud | `HONCHO_BASE_URL` (or `HONCHO_URL`) overrides it. A self-hosted Honcho without auth needs no key |
 | `dashboardUrl` | none | Self-hosted only: the session link `/honcho:status` shows, with `{workspace}` and `{session}` filled in. Honcho Cloud links to app.honcho.dev. Changing `baseUrl` with `/honcho:config` or `/honcho:setup` drops it |
 | `sessionStrategy` | one session per chat | `per-repo`: chats in a git repository share one session, named after it. `per-directory`: chats in a directory share one, named after it |
+| `skipSubagents` | `false` | `true` leaves subagent sessions out: their messages are not saved or imported, and `honcho_*` tools are disabled there |
 
 Keep `"schemaVersion": 2` in the block. A block without it is read as an older version's, so its `sessionStrategy` is dropped.
 
@@ -117,6 +119,7 @@ A project can keep its own settings in `.honcho/config.json` at its root, the sa
 | `splitSubmodules` | Each git repository inside the project gets its own repository scope |
 | `enabled: false` | Turns the plugin off here: nothing saved, no peer card, tools say it's off |
 | `saveMessages: false` | Keeps this project's messages out of Honcho, live and on import |
+| `skipSubagents` | `true` leaves subagent sessions out of live capture and import; `false` keeps them. Overrides the global value |
 
 The plugin never writes this file, and `honcho_set_config` refuses a field it sets. The file can hold a key, so keep it out of git: the log and `/honcho:status` warn when git tracks it, when its server settings are ignored, or when it sends memory to a server other than the global one.
 
@@ -137,7 +140,7 @@ The plugin logs to `opencode-honcho.log` next to the config file (capped at 1 MB
 
 ### Importing local history
 
-`/honcho:import` reads session history through the OpenCode SDK client that the plugin receives and uploads user/assistant text with original timestamps, each OpenCode session into the Honcho session of the same id (or its project's shared session). Each transcript goes where its project's `.honcho/config.json` says; a project with `saveMessages: false` is skipped. Compaction summaries are not imported.
+`/honcho:import` reads session history through the OpenCode SDK client that the plugin receives and uploads user/assistant text with original timestamps, each OpenCode session into the Honcho session of the same id (or its project's shared session). Each transcript goes where its project's `.honcho/config.json` says; a project with `saveMessages: false` is skipped, as are subagent sessions where `skipSubagents: true`. Compaction summaries are not imported.
 
 - First call (or the TUI preview) is a dry run — it does not upload.
 - Confirming sends conversation content to Honcho. Already-imported sessions are skipped (`~/.honcho/opencode-import-state.json`).

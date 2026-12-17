@@ -61,6 +61,20 @@ test("a project's .honcho/config.json sets its workspace and peers below it; env
   expect((await f.load(undefined)).project).toBeNull()
 })
 
+test("skipSubagents defaults off, applies from hosts.opencode, and a project overrides it", async () => {
+  const off = await fixture()
+  expect((await off.load(await off.dir("app"))).skipSubagents).toBe(false)
+
+  const global = { hosts: { opencode: { schemaVersion: 2, apiKey: "global-key", peerName: "sam", workspace: "personal", skipSubagents: true } } }
+  const f = await fixture(global)
+  expect((await f.load(await f.dir("elsewhere"))).skipSubagents).toBe(true)
+
+  await f.project("app", { skipSubagents: false })
+  const s = await f.load(await f.dir("app"))
+  expect(s.skipSubagents).toBe(false)
+  expect(s.project?.sets).toContain("skipSubagents")
+})
+
 test("a key goes only to its own server", async () => {
   const f = await fixture()
   const cwd = await f.dir("app")
