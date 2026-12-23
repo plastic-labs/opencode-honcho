@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.2
+
+### Changed
+
+- The session-start directives and the `honcho-memory` skill tell the model to call `honcho_chat` before it writes, changes, plans or sets up anything you will review, and when you refer to earlier work, with one specific question per call. They tell it to skip `honcho_chat` for lookups that can't depend on you.
+
 ## 0.3.1
 
 ### Changed

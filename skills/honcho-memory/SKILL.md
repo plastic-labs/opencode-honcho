@@ -10,15 +10,17 @@ You have a persistent memory of this user that survives across sessions, backed 
 
 ## When to pull memory
 
-Before non-trivial work, query memory instead of guessing:
+Call `honcho_chat` at the start of nearly every task, alongside any other skill that applies:
 
-- The task touches the user's preferences, conventions, or past decisions
-- You're about to make an assumption you could instead verify ("which package manager?", "how is auth done here?")
-- The user references something from "before" or "last time", or asks to resume earlier work
+- Before you write, change, plan, recommend or set up anything the user will review. How they like it done, what they decided before, or what they asked you never to do may change it.
+- When the request is open-ended ("however you think is best", "set this up", "should we...").
+- When the user refers to earlier work ("where were we", "what did we decide").
+
+Ask one specific question per call ("What are the user's preferences for PR descriptions?", not "Tell me about the user"), including decisions with their reasons and things they asked you not to do. If memory conflicts with the request, say so before acting.
 
 Use the Honcho tools:
 
-- `honcho_chat`: ask a natural-language question about the user ("what's their testing style?"). Pass `scope` (the repository or machine name) to answer only from sessions in that scope, or `workspace: true` to ask about everyone in the workspace. `reasoning_level` defaults to `medium`.
+- `honcho_chat`: ask a natural-language question about the user. Pass `scope` (the repository or machine name) to answer only from sessions in that scope, or `workspace: true` to ask about everyone in the workspace. `reasoning_level` defaults to `medium`.
 - `honcho_search`: look up saved messages in this session, or across the workspace with `workspace: true`.
 
 ## When to save memory
@@ -34,4 +36,4 @@ Keep each conclusion to one concise statement with the *why*.
 
 ## When not to bother
 
-Skip memory for throwaway or purely mechanical tasks — running a build, answering a general knowledge question, trivial edits. Don't narrate that you checked memory; just use it.
+Skip memory only for lookups whose answer can't depend on the user, such as explaining a command, arithmetic or reading a value from a file. Don't narrate that you checked memory; just use it.
