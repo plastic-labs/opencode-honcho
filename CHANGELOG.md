@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- A toast says when saving pauses because the Honcho account is out of credits, with Honcho's reason and the billing link, and another when it is saving again. `/honcho:status` and `honcho_status` show the reason too. `/honcho:import` adds the messages from while it was paused.
+
 ## 0.3.1
 
 ### Changed

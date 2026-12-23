@@ -50,7 +50,7 @@ If your shell cannot find `opencode`, restart your shell or source your shell co
 - **Honcho Memory Skill** - A `honcho-memory` skill is installed into OpenCode's skills directory so the agent knows when to pull and save memory on its own
 - **Cloud or self-hosted** - Sign in to Honcho Cloud, use an API key, or point at your own Honcho
 - **Per-project settings** - A project's `.honcho/config.json` can give it its own workspace, server or shared session, or turn memory off there
-- **Never silently off** - When memory is off (not signed in, or the sign-in expired), a toast says so when OpenCode starts. `/honcho:status` links to the session in Honcho
+- **Never silently off** - When memory is off (not signed in, or the sign-in expired), a toast says so when OpenCode starts. Another says when the Honcho account runs out of credits and when saving resumes. `/honcho:status` links to the session in Honcho
 
 ## Installation Output
 
