@@ -1,5 +1,6 @@
 import type { TuiPluginModule } from "@opencode-ai/plugin/tui"
 import { importRoute, launchNotice, resolveConfigPath, runConfig, runLogin, settingsMessage, statusMessage, validateCloudApiKey } from "./tui/commands.js"
+import { watchPause } from "./pause.js"
 import { buildCommands, deriveLiveStatus, tui } from "./tui/v1.js"
 import { buildCommandsV2, setup } from "./tui/v2.js"
 
@@ -24,6 +25,7 @@ export const __testing = {
   sharedConfigPath: resolveConfigPath,
   statusMessage,
   validateCloudApiKey,
+  watchPause,
 }
 
 export default plugin

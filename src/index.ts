@@ -7,6 +7,7 @@ import type { Honcho } from "@honcho-ai/sdk"
 import { normalizeBaseUrl, saveHost, suggestPeerName } from "@honcho-ai/harness-plugin-core"
 import { createHonchoClient, refreshClient, telemetryIdentity } from "./honcho-client.js"
 import { createFileLog } from "./log.js"
+import { outOfCredits, pauseMessage, pauseReason, setPaused } from "./pause.js"
 import { createCommandMatcher, isGeneratedPrompt } from "./v2/commands.js"
 import {
   HOST,
@@ -412,8 +413,12 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
     try {
       const runtime = await runtimeFor(s, sessionID)
       refreshClient(runtime.honcho, s.token, telemetryFor(sessionID))
-      return await action(runtime, s)
+      const result = await action(runtime, s)
+      if (saving) setPaused(configPath)
+      return result
     } catch (error) {
+      const reason = outOfCredits(error)
+      if (saving && reason) setPaused(configPath, reason)
       await log("error", "Honcho request failed.", { sessionId: sessionID, message: errorMessage(error) })
       return fallback
     }
@@ -656,6 +661,7 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
     const shadowed = Object.entries(ENV_SHADOWS)
       .filter(([, envVar]) => process.env[envVar])
       .map(([field, envVar]) => `${field} is set by ${envVar}, which overrides hosts.${HOST}.${field}.`)
+    const paused = pauseReason(configPath)
     return {
       ok: true,
       configured: s.configured,
@@ -692,6 +698,7 @@ export const createHonchoCore = (host: HostAdapter, configPathOverride?: string)
         : null,
       telemetry: telemetryIdentity(telemetryFor(sessionID)),
       warnings: [
+        ...(paused ? [pauseMessage(paused)] : []),
         ...s.warnings.map((warning) => `${warning} Run \`honcho doctor\` to fix it.`),
         ...shadowed,
         ...s.legacyEnv,

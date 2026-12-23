@@ -30,6 +30,7 @@ import {
   type HostPatch,
   type Settings,
 } from "../core.js"
+import { pauseMessage, pauseReason, watchPause } from "../pause.js"
 import type { TuiCommandSpec, TuiSession } from "./dialogs.js"
 
 export { resolveConfigPath }
@@ -48,14 +49,17 @@ const hasCliOnlySignIn = (file: Record<string, unknown>) => {
   return grant(file.oauth) || (isRecord(hosts["honcho-cli"]) && grant(hosts["honcho-cli"].oauth))
 }
 
-/** Why memory is off, for a toast at launch; undefined when it is on. */
+/** Why memory is off or paused, for a toast at launch; undefined when it is on. */
 export const launchNotice = (s: Settings): string | undefined => {
   if (s.enabled === false) return undefined
   const auth = s.auth
   if (auth?.source === "oauth" && (auth.reauthRequired || (auth.expired && !auth.error))) {
     return "Your Honcho sign-in has expired, so nothing is being saved. Run /honcho:login to sign in again."
   }
-  if (s.configured) return undefined
+  if (s.configured) {
+    const reason = pauseReason(s.configPath)
+    return reason && pauseMessage(reason)
+  }
   if (auth || !isCloud(s.baseUrl)) return `peerName and aiPeer are both "${s.peerName}", so nothing is being saved. Set different values with /honcho:config.`
   if (hasCliOnlySignIn(readConfig(s.configPath))) {
     return "The Honcho CLI is signed in, but OpenCode needs its own sign-in. Run /honcho:login."
@@ -63,8 +67,13 @@ export const launchNotice = (s: Settings): string | undefined => {
   return "Honcho memory is off for OpenCode. Run /honcho:login, or /honcho:setup to use an API key."
 }
 
-/** Shows `launchNotice` when the TUI starts, so memory never stops without the user seeing why. */
-export const notifyAtLaunch = async (toast: (message: string) => void, cwd?: string) => {
+/** Shows `launchNotice` when the TUI starts and any pause after that, so memory never stops without the user seeing why. */
+export const notifyWhenOff = (toast: (message: string) => void, cwd?: string) => {
+  void notifyAtLaunch(toast, cwd)
+  return watchPause(resolveConfigPath(), toast)
+}
+
+const notifyAtLaunch = async (toast: (message: string) => void, cwd?: string) => {
   try {
     const message = launchNotice(await currentSettings(true, cwd))
     if (message) toast(message)
@@ -95,8 +104,9 @@ const projectLines = (s: Settings) => {
   return [`Project config: ${s.project.path}${sets}.${off}`]
 }
 
-export const statusMessage = (s: Settings, live: { openCodeSessionId?: string } = {}) =>
-  [
+export const statusMessage = (s: Settings, live: { openCodeSessionId?: string } = {}) => {
+  const paused = pauseReason(s.configPath)
+  return [
     `Configured: ${s.configured ? "yes" : "no"}`,
     `Auth: ${describeAuth(s)}`,
     `Base URL: ${s.baseUrl}${isCloud(s.baseUrl) ? " (Honcho Cloud)" : " (self-hosted)"}`,
@@ -108,11 +118,12 @@ export const statusMessage = (s: Settings, live: { openCodeSessionId?: string } 
     `Config: hosts.${HOST} in ${s.configPath}`,
     ...projectLines(s),
     "",
-    s.configured ? "Honcho is ready for OpenCode." : "Run /honcho:setup or /honcho:login to finish configuration.",
+    s.configured ? (paused ? pauseMessage(paused) : "Honcho is ready for OpenCode.") : "Run /honcho:setup or /honcho:login to finish configuration.",
     ...s.warnings.map((warning) => `\n${warning} Run \`honcho doctor\` to fix it.`),
     ...s.legacyEnv.map((note) => `\n${note}`),
     ...projectNotices(s).map((note) => `\n${note}`),
   ].join("\n")
+}
 
 /** What is saved in hosts.opencode, with secrets masked. */
 export const settingsMessage = (configPath: string) => {
